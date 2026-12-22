@@ -1,0 +1,22 @@
+# Compiled outputs & installers
+dist/
+*.exe
+*.app/
+*.dmg
+*.zip
+
+# Local user secrets & runtime logs
+config.json
+*.log
+
+# Frontend dependencies & cache
+frontend/node_modules/
+*.tsbuildinfo
+
+# Hallmark temporary audit artifacts (keep .hallmark/log.json)
+.hallmark/before*
+.hallmark/compare.html
+
+# OS files
+.DS_Store
+Thumbs.db

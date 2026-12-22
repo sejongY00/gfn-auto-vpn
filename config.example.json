@@ -1,0 +1,18 @@
+{
+  "vpn_mode": "item",
+  "mudfish_username": "YOUR_MUDFISH_ID",
+  "mudfish_password": "YOUR_MUDFISH_PASSWORD",
+  "mudfish_binary_path": "",
+  "mudfish_port": 8282,
+  "mudfish_extra_args": [],
+  "gfn_log_path": "",
+  "gfn_app_path": "",
+  "target_country": "JP",
+  "connect_timeout_sec": 60,
+  "item_ready_wait_sec": 6,
+  "disconnect_delay_sec": 2,
+  "reconnect_on_session_end": true,
+  "reconnect_delay_sec": 3,
+  "launch_gfn": true,
+  "watch_poll_interval_ms": 200
+}

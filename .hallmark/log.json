@@ -1,0 +1,15 @@
+[
+ {
+  "mode": "redesign",
+  "depth": "full",
+  "scope": "app",
+  "shape": "app screen",
+  "theme": "vantage",
+  "axes": "dark/grotesk-sans/chromatic-lime",
+  "nav": "top-bar",
+  "signature": "live connection ledger with corner-tick VPN telemetry",
+  "waived": [],
+  "prompt": "GeForce NOW Japan VPN auto toggle desktop companion utility app screen with shadcn UI",
+  "date": "2026-12-22"
+ }
+]

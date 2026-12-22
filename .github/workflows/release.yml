@@ -1,0 +1,63 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: macos-15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+
+      - name: Install Frontend Dependencies
+        working-directory: frontend
+        run: npm ci
+
+      - name: Build All Platforms (macOS Universal .app, Windows .exe, Steam Deck Linux)
+        run: |
+          chmod +x build.sh
+          ./build.sh
+          go vet ./...
+          go test -v ./...
+          ditto -c -k --keepParent "dist/GFN Auto VPN.app" "dist/GFN-Auto-VPN-macos-universal.zip"
+
+      - name: Upload Build Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: gfn-auto-vpn-binaries
+          path: |
+            dist/GFN-Auto-VPN-macos-universal.zip
+            dist/GFN-Auto-VPN-windows-amd64.exe
+            dist/gfn-auto-vpn-steamdeck-linux-amd64
+
+      - name: Create GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          gh release create "$TAG" \
+            "dist/GFN-Auto-VPN-macos-universal.zip" \
+            "dist/GFN-Auto-VPN-windows-amd64.exe" \
+            "dist/gfn-auto-vpn-steamdeck-linux-amd64" \
+            --title "GFN Auto VPN $TAG" \
+            --generate-notes
