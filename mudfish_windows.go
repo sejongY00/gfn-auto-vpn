@@ -8,9 +8,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 )
 
 func isMudfishTunnelReady() bool {
+	// On Windows, Mudfish can route via TAP-Win32, Wintun, or WFP (FastConnect/Item mode).
+	// In WFP mode no TAP adapter enters the "Up" state, so we rely on Mudfish's
+	// core_running && core_ready && client_ready && confprogress (count >= total).
 	return true
 }
 
@@ -37,6 +41,19 @@ func detectMudfishBinary() string {
 	return ""
 }
 
+func quoteWindowsArgs(args []string) string {
+	quoted := make([]string, 0, len(args))
+	for _, a := range args {
+		if a == "" || strings.ContainsAny(a, " \t\"") {
+			escaped := strings.ReplaceAll(a, `"`, `\"`)
+			quoted = append(quoted, `"`+escaped+`"`)
+		} else {
+			quoted = append(quoted, a)
+		}
+	}
+	return strings.Join(quoted, " ")
+}
+
 func launchMudfishDaemon(cfg Config) error {
 	binPath := cfg.MudfishBinaryPath
 	if binPath == "" {
@@ -55,10 +72,16 @@ func launchMudfishDaemon(cfg Config) error {
 	}
 	args = append(args, cfg.MudfishExtraArgs...)
 
-	cmd := exec.Command(binPath, args...)
-	cmd.Dir = filepath.Dir(binPath)
-	if err := cmd.Start(); err != nil {
-		return fmt.Errorf("미꾸라지 실행 실패 (%s): %w (Windows에서 미꾸라지가 꺼져 있다면 먼저 미꾸라지를 실행해 두거나 관리자 권한으로 실행하세요)", binPath, err)
+	paramStr := quoteWindowsArgs(args)
+	workDir := filepath.Dir(binPath)
+
+	// mudrun.exe declares requireAdministrator in its manifest.
+	// Using ShellExecuteW ("open") honors the manifest and shows the UAC prompt cleanly
+	// without requiring GFN Auto VPN itself to run elevated.
+	if err := shellExecute("open", binPath, paramStr, workDir, swShowNormal); err != nil {
+		if err2 := shellExecute("runas", binPath, paramStr, workDir, swShowNormal); err2 != nil {
+			return fmt.Errorf("미꾸라지 실행 실패 (%s): %w (UAC 권한 승인을 취소했다면 미꾸라지를 직접 실행해 주세요)", binPath, err2)
+		}
 	}
 	return nil
 }

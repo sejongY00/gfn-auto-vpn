@@ -1,22 +1,47 @@
-/* Hallmark · shape: app screen · genre: modern-minimal · theme: Vantage (deal 2/3, seed geforce-now-japan-vpn-7ca3·516ca65f·2026-12-22·r0) · redesign: full
- * nav: top-bar (wordmark left, refresh, settings, quit right) · signature: live connection ledger with corner-tick VPN telemetry panel · states: loading, empty, error, full · vantage: interior/steel
- * axes: dark/grotesk-sans/chromatic-lime · posture: restrained · contrast: pass · v2.0.0 */
-/* Hallmark · pre-emit critique: P5 H5 E5 S5 R5 V4 · weakest: V, utility tool shares dark neutral shell; differentiated via Vantage corner-tick frames, tabular diagnostic ledger, and single lime signal */
 @import "tailwindcss";
 @import "./tokens.css";
 @import "./base.css" layer(base);
 
 :root {
-  --color-warn: oklch(80% 0.14 82);
-  --color-overlay: oklch(8% 0.01 235 / 0.78);
-  --color-log-bg: oklch(10% 0.01 235);
-  --color-lime-soft: oklch(89% 0.19 126 / 0.14);
-  --color-success-soft: oklch(76% 0.13 150 / 0.14);
-  --color-warn-soft: oklch(80% 0.14 82 / 0.14);
-  --color-error-soft: oklch(72% 0.15 27 / 0.14);
+  /* NVIDIA GeForce NOW stealth carbon + luminous GeForce Green design system */
+  --gfn-bg: #080a0d;
+  --gfn-surface: #11151b;
+  --gfn-surface-2: #181e27;
+  --gfn-green: #76b900;
+  --gfn-green-hi: #8ee000;
+  --gfn-green-bright: #a8f526;
+  --gfn-green-ink: #070c02;
+  --gfn-green-line: rgba(118, 185, 0, 0.36);
+  --gfn-green-line-hi: rgba(142, 224, 0, 0.76);
+  --gfn-steel-line: rgba(255, 255, 255, 0.12);
+  --gfn-steel-line-hi: rgba(255, 255, 255, 0.24);
+  --gfn-glass: rgba(14, 18, 24, 0.78);
+  --gfn-glass-strong: rgba(12, 16, 22, 0.94);
+
+  --color-paper: #080a0d;
+  --color-paper-2: #11151b;
+  --color-paper-3: #1a2029;
+  --color-ink: #f3f6f8;
+  --color-ink-2: #bcc6cf;
+  --color-muted: #84909c;
+  --color-rule: rgba(255, 255, 255, 0.12);
+  --color-rule-2: rgba(255, 255, 255, 0.22);
+  --color-accent: #8ee000;
+  --color-accent-hi: #a8f526;
+  --color-accent-ink: #070c02;
+  --color-focus: #8ee000;
+  --color-success: #8ee000;
+  --color-warn: #f0b44c;
+  --color-error: #ef5f5f;
+  --color-overlay: rgba(5, 7, 10, 0.78);
+  --color-log-bg: rgba(8, 11, 15, 0.95);
+  --color-lime-soft: rgba(142, 224, 0, 0.16);
+  --color-success-soft: rgba(142, 224, 0, 0.15);
+  --color-warn-soft: rgba(240, 180, 76, 0.18);
+  --color-error-soft: rgba(239, 95, 95, 0.16);
   --font-mono-code: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 
-  /* shadcn/ui semantic variables mapped directly to Hallmark Vantage tokens */
+  /* shadcn/ui semantic variables */
   --background: var(--color-paper);
   --foreground: var(--color-ink);
   --card: var(--color-paper-2);
@@ -34,7 +59,7 @@
   --border-strong: var(--color-rule-2);
   --input: var(--color-rule-2);
   --ring: var(--color-focus);
-  --radius: var(--radius-card);
+  --radius: 6px;
 }
 
 @theme inline {
@@ -68,52 +93,262 @@
   --color-status-warn: var(--color-warn);
   --color-status-err: var(--color-error);
   --color-log-surface: var(--color-log-bg);
-  --radius-sm: 2px;
-  --radius-md: var(--radius-card);
-  --radius-pill: var(--radius-pill);
-}
-
-/* Vantage corner-tick instrument frame */
-.vantage-ticks {
-  position: relative;
-}
-
-.vantage-ticks::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  border: var(--rule-hair) solid var(--color-rule-2);
-  -webkit-mask: conic-gradient(at var(--tick) var(--tick), transparent 75%, var(--color-ink) 0) 0 0 / calc(100% - var(--tick)) calc(100% - var(--tick));
-  mask: conic-gradient(at var(--tick) var(--tick), transparent 75%, var(--color-ink) 0) 0 0 / calc(100% - var(--tick)) calc(100% - var(--tick));
+  --radius-sm: 4px;
+  --radius-md: 8px;
+  --radius-pill: 999px;
 }
 
 html,
-body {
-  height: 100%;
-  overflow-x: clip;
-  overflow-y: hidden;
-}
-
+body,
 #root {
   height: 100%;
-  overflow-x: clip;
-  overflow-y: hidden;
+  width: 100%;
+  margin: 0;
+  overflow: hidden;
+  background: var(--gfn-bg);
+  user-select: none;
 }
 
-.app-shell {
+/* Full-bleed widescreen launcher stage */
+.gfn-stage {
+  position: relative;
   width: 100%;
   height: 100dvh;
-  max-width: var(--container);
-  margin-inline: auto;
-  padding: var(--space-md) var(--space-lg);
   overflow: hidden;
+  background: var(--gfn-bg);
+}
+
+.gfn-hero-img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: 56% 44%;
+  transition: opacity 700ms cubic-bezier(0.22, 1, 0.36, 1), transform 8000ms ease-out;
+  will-change: opacity, transform;
+}
+
+/* Soft edge scrim preserving vibrant central/right artwork */
+.gfn-scrim {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background:
+    linear-gradient(180deg, rgba(6, 9, 12, 0.68) 0%, rgba(6, 9, 12, 0.08) 18%, rgba(6, 9, 12, 0.04) 68%, rgba(6, 9, 12, 0.72) 100%),
+    linear-gradient(90deg, rgba(6, 9, 12, 0.54) 0%, rgba(6, 9, 12, 0.12) 38%, transparent 65%);
+}
+
+/* Rounded translucent stacked panel card (reference left-column style, GeForce NOW dark glass) */
+.gfn-card {
+  background: var(--gfn-glass);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border: 1px solid var(--gfn-steel-line);
+  border-radius: 12px;
+  box-shadow: 0 12px 34px rgba(0, 0, 0, 0.52), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+
+/* Fixed modal panel (no position override!) */
+.gfn-dialog-panel {
+  background: var(--gfn-glass-strong);
+  backdrop-filter: blur(22px);
+  -webkit-backdrop-filter: blur(22px);
+  border: 1px solid var(--gfn-steel-line-hi);
+  border-top: 2px solid var(--gfn-green-hi);
+  border-radius: 12px;
+  box-shadow: 0 22px 60px rgba(0, 0, 0, 0.76);
+}
+
+.gfn-brand-bar {
+  width: 4px;
+  height: 16px;
+  border-radius: 2px;
+  background: var(--gfn-green-hi);
+  box-shadow: 0 0 12px rgba(142, 224, 0, 0.65);
+  flex-shrink: 0;
+}
+
+/* Top bar subtle icon link (GitHub, etc.) */
+.gfn-top-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 999px;
+  color: rgba(243, 246, 248, 0.78);
+  transition: background-color 140ms ease, color 140ms ease, transform 140ms ease;
+  cursor: pointer;
+}
+
+.gfn-top-icon:hover {
+  background: rgba(255, 255, 255, 0.14);
+  color: #ffffff;
+}
+
+/* Circular dark-glass hamburger button beside the main CTA */
+.gfn-circle-btn {
+  border-radius: 999px;
+  background: rgba(16, 21, 28, 0.82);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  color: var(--color-ink);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease, transform 140ms ease;
+  cursor: pointer;
+}
+
+.gfn-circle-btn:hover:not(:disabled) {
+  background: rgba(118, 185, 0, 0.2);
+  border-color: var(--gfn-green-line-hi);
+  color: var(--gfn-green-bright);
+}
+
+.gfn-circle-btn:active:not(:disabled) {
+  transform: scale(0.96);
+}
+
+/* Sleek pill-shaped bottom-right GeForce NOW CTA (matching reference shape, NVIDIA Green palette) */
+.gfn-cta {
+  position: relative;
+  overflow: hidden;
+  border-radius: 999px;
+  transition: transform 140ms ease-out, filter 160ms ease-out, box-shadow 180ms ease-out;
+  cursor: pointer;
+}
+
+.gfn-cta:active:not(:disabled) {
+  transform: translateY(1px) scale(0.99);
+}
+
+.gfn-cta:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.gfn-cta-primary {
+  background: linear-gradient(90deg, #98ef00 0%, #76b900 58%, #5f9900 100%);
+  color: #070c02;
+  box-shadow: 0 10px 30px rgba(118, 185, 0, 0.38), inset 0 1px 0 rgba(232, 255, 178, 0.65);
+}
+
+.gfn-cta-primary::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: -120%;
+  width: 60%;
+  height: 100%;
+  background: linear-gradient(110deg, transparent 0%, rgba(255, 255, 255, 0.36) 50%, transparent 100%);
+  transition: left 460ms cubic-bezier(0.22, 1, 0.36, 1);
+  pointer-events: none;
+}
+
+.gfn-cta-primary:hover:not(:disabled)::after {
+  left: 140%;
+}
+
+.gfn-cta-primary:hover:not(:disabled) {
+  filter: brightness(1.07);
+}
+
+.gfn-cta-stop {
+  background: linear-gradient(90deg, #dc3c3c 0%, #a82328 100%);
+  color: #fff4f4;
+  box-shadow: 0 10px 26px rgba(200, 48, 48, 0.38), inset 0 1px 0 rgba(255, 198, 198, 0.3);
+}
+
+.gfn-cta-stop:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+
+/* Compact glass action pills */
+.gfn-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(14, 18, 24, 0.62);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  color: var(--color-ink);
+  border-radius: 999px;
+  transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease;
+  cursor: pointer;
+}
+
+.gfn-pill:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.14);
+  border-color: rgba(255, 255, 255, 0.32);
+  color: #ffffff;
+}
+
+.gfn-pill:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.gfn-pill-green {
+  background: rgba(118, 185, 0, 0.22);
+  border-color: var(--gfn-green-line-hi);
+  color: var(--gfn-green-bright);
+}
+
+.gfn-pill-green:hover:not(:disabled) {
+  background: rgba(118, 185, 0, 0.34);
+  color: #e6ffb8;
+}
+
+/* Frameless top bar window controls (Windows minimize / close) */
+.gfn-win-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 28px;
+  border-radius: 6px;
+  color: rgba(243, 246, 248, 0.82);
+  background: transparent;
+  border: 1px solid transparent;
+  transition: background-color 120ms ease, color 120ms ease;
+  cursor: pointer;
+}
+
+.gfn-win-btn:hover {
+  background: rgba(255, 255, 255, 0.14);
+  color: #ffffff;
+}
+
+.gfn-win-btn-close:hover {
+  background: #c42b1c;
+  color: #ffffff;
+}
+
+/* NVIDIA Green progress rail */
+.gfn-progress-track {
+  position: relative;
+  width: 100%;
+  height: 3px;
+  background: rgba(255, 255, 255, 0.14);
+  border-radius: 999px;
+  overflow: hidden;
+}
+
+.gfn-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  transition: width 260ms cubic-bezier(0.22, 1, 0.36, 1);
+  background: linear-gradient(90deg, #5c9400 0%, #8ee000 70%, #b7ff3c 100%);
+  box-shadow: 0 0 10px rgba(142, 224, 0, 0.55);
 }
 
 .log-stream {
   font-family: var(--font-mono-code);
   background: var(--color-log-bg);
   color: var(--color-ink-2);
+  user-select: text;
 }
 
 .mono-code {
@@ -127,21 +362,24 @@ body {
 .live-indicator {
   width: 8px;
   height: 8px;
-  border-radius: var(--radius-pill);
+  border-radius: 999px;
   display: inline-block;
   flex-shrink: 0;
 }
 
 .live-indicator-ok {
-  background: var(--color-accent);
+  background: var(--gfn-green-hi);
+  box-shadow: 0 0 10px rgba(142, 224, 0, 0.78);
 }
 
 .live-indicator-warn {
   background: var(--color-warn);
+  box-shadow: 0 0 10px rgba(240, 180, 76, 0.72);
 }
 
 .live-indicator-err {
   background: var(--color-error);
+  box-shadow: 0 0 10px rgba(239, 95, 95, 0.72);
 }
 
 .live-indicator-idle {
@@ -150,12 +388,12 @@ body {
 
 .badge-tone-ok {
   background: var(--color-lime-soft);
-  color: var(--color-accent);
+  color: var(--gfn-green-hi);
 }
 
 .badge-tone-success {
   background: var(--color-success-soft);
-  color: var(--color-success);
+  color: var(--gfn-green-hi);
 }
 
 .badge-tone-warn {
@@ -169,17 +407,12 @@ body {
 }
 
 .badge-tone-neutral {
-  background: var(--color-paper-3);
+  background: rgba(255, 255, 255, 0.08);
   color: var(--color-ink-2);
 }
 
 .dialog-overlay {
   background: var(--color-overlay);
-}
-
-@media (max-width: 48rem) {
-  .app-shell {
-    padding-inline: var(--space-md);
-    padding-block: var(--space-md);
-  }
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
 }

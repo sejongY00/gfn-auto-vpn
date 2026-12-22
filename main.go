@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -30,8 +31,10 @@ func init() {
 
 func main() {
 	log.SetFlags(log.Ltime)
+	cleanupOldSelfUpdateBinary()
 
 	configPathFlag := flag.String("config", "", "config.json 경로 (기본값: 자동 탐색)")
+	versionFlag := flag.Bool("version", false, "현재 앱 버전 출력 후 종료")
 	initFlag := flag.Bool("init", false, "대화형 초기 설정(config.json 생성)")
 	cliFlag := flag.Bool("cli", false, "UI 없이 터미널에서 바로 자동화 실행 (스팀덱 게이밍 모드 등)")
 	browserFlag := flag.Bool("browser", false, "네이티브 창 대신 기본 웹 브라우저에서 UI 열기")
@@ -42,6 +45,11 @@ func main() {
 	watchOnlyFlag := flag.Bool("watch-only", false, "GeForce NOW 앱을 자동 실행하지 않고 로그만 감시")
 	checkIPFlag := flag.Bool("check-ip", false, "현재 공인 IP와 국가 코드만 확인하고 종료")
 	flag.Parse()
+
+	if *versionFlag {
+		fmt.Printf("gfn-auto-vpn %s (%s/%s)\n", AppVersion, runtime.GOOS, runtime.GOARCH)
+		return
+	}
 
 	if *checkIPFlag {
 		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
@@ -89,7 +97,7 @@ func main() {
 		defer logFile.Close()
 		writers = append(writers, logFile)
 	}
-	log.SetOutput(io.MultiWriter(writers...))
+	log.SetOutput(bestEffortMultiWriter(writers...))
 
 	if !configExists {
 		log.Printf("[안내] config.json이 아직 없어 기본 설정(vpn_mode=item, 127.0.0.1:8282)으로 시작합니다.")
@@ -118,7 +126,10 @@ func main() {
 	}
 
 	uiServer := NewUIServer(engine, stopSignals)
-	httpSrv := &http.Server{Handler: uiServer.Handler()}
+	httpSrv := &http.Server{
+		Handler:     uiServer.Handler(),
+		BaseContext: func(net.Listener) context.Context { return ctx },
+	}
 
 	go func() {
 		if err := httpSrv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -126,7 +137,7 @@ func main() {
 		}
 	}()
 
-	log.Printf("=== gfn-auto-vpn UI 시작 (%s/%s) ===", runtime.GOOS, runtime.GOARCH)
+	log.Printf("=== gfn-auto-vpn %s UI 시작 (%s/%s) ===", AppVersion, runtime.GOOS, runtime.GOARCH)
 	log.Printf("[UI] 대시보드 주소: %s", url)
 
 	if *autoStartFlag {
@@ -135,11 +146,21 @@ func main() {
 		}
 	}
 
-	// Fetch initial public IP in background (non-blocking)
+	// Fetch initial public IP and check latest Mudfish release in background (non-blocking)
 	go func() {
 		ipCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
 		_, _ = engine.RefreshPublicIP(ipCtx)
+	}()
+	go func() {
+		upCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		_, _ = engine.CheckMudfishUpdate(upCtx)
+	}()
+	go func() {
+		appUpCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		_, _ = engine.CheckAppUpdate(appUpCtx)
 	}()
 
 	if *noOpenFlag {
@@ -150,8 +171,8 @@ func main() {
 		}
 		<-ctx.Done()
 	} else {
-		// Launch true native OS desktop window on main OS thread (fixed size).
-		if err := runNativeWindow(ctx, "GFN Auto VPN", url, 680, 580); err != nil {
+		// Launch true native OS desktop window on main OS thread (fixed widescreen launcher size).
+		if err := runNativeWindow(ctx, "GFN Auto VPN", url, 960, 560); err != nil {
 			log.Printf("[오류] 네이티브 창 실행 오류: %v", err)
 		}
 		stopSignals()
@@ -173,6 +194,29 @@ func setupLogFile(cfgPath string) *os.File {
 		return nil
 	}
 	return f
+}
+
+// bestEffortMultiWriter writes to every writer even if an earlier writer fails
+// (for example, os.Stderr returns ERROR_INVALID_HANDLE in -H=windowsgui builds).
+type multiBestEffortWriter struct {
+	writers []io.Writer
+}
+
+func bestEffortMultiWriter(writers ...io.Writer) io.Writer {
+	cp := make([]io.Writer, 0, len(writers))
+	for _, w := range writers {
+		if w != nil {
+			cp = append(cp, w)
+		}
+	}
+	return &multiBestEffortWriter{writers: cp}
+}
+
+func (m *multiBestEffortWriter) Write(p []byte) (int, error) {
+	for _, w := range m.writers {
+		_, _ = w.Write(p)
+	}
+	return len(p), nil
 }
 
 func logPostDisconnectIP(parentCtx context.Context, vpnMode string, dryRun bool) {

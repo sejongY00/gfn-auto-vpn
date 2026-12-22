@@ -46,6 +46,31 @@ export interface MudfishLiveStatus {
   state_label: string;
 }
 
+export interface MudfishUpdateStatus {
+  installed_version: string;
+  latest_version: string;
+  download_url: string;
+  file_name: string;
+  update_available: boolean;
+  state: "idle" | "checking" | "up_to_date" | "available" | "downloading" | "launched" | "error" | string;
+  progress: number;
+  last_error: string;
+  checked_at: string;
+}
+
+export interface AppUpdateStatus {
+  installed_version: string;
+  latest_version: string;
+  release_url: string;
+  download_url: string;
+  asset_name: string;
+  update_available: boolean;
+  state: "idle" | "checking" | "up_to_date" | "available" | "downloading" | "restarting" | "error" | string;
+  progress: number;
+  last_error: string;
+  checked_at: string;
+}
+
 export interface AutomationStatus {
   running: boolean;
   phase: string;
@@ -64,6 +89,7 @@ export interface IPInfo {
 }
 
 export interface DashboardSnapshot {
+  app_version: string;
   os: string;
   arch: string;
   dry_run: boolean;
@@ -72,6 +98,8 @@ export interface DashboardSnapshot {
   config: Config;
   gfn: GFNLiveStatus;
   mudfish: MudfishLiveStatus;
+  mudfish_update: MudfishUpdateStatus;
+  app_update: AppUpdateStatus;
   automation: AutomationStatus;
   logs: LogEntry[];
   public_ip?: IPInfo;

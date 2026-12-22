@@ -39,7 +39,14 @@
 * 실행 로그는 UI, 터미널, `~/.config/gfn-auto-vpn/gfn-auto-vpn.log`에 동시에 기록됩니다.
 
 ### Windows (네이티브 GUI `.exe`)
-* **`dist/GFN-Auto-VPN-windows-amd64.exe`**를 더블클릭하면 검은 콘솔 창 없이 **Windows 네이티브 창(WebView2)**으로 바로 열립니다. (Windows 10/11 기본 내장 WebView2 사용)
+* **`dist/GFN-Auto-VPN-windows-amd64.exe`**를 더블클릭하면 검은 콘솔 창 없이 **Windows 네이티브 창(WebView2, 다크 타이틀바 · Per-Monitor DPI · 번개 앱 아이콘)**으로 바로 열립니다. (Windows 10/11 기본 내장 WebView2 사용)
+* 앱 자체는 일반 권한으로 실행되며, 미꾸라지가 꺼져 있을 때만 UAC로 미꾸라지(`mudrun.exe`)를 실행합니다.
+* Windows에서 직접 빌드하려면 PowerShell에서 `.\build.ps1`을 실행합니다.
+* 설정 파일과 실행 로그는 `%APPDATA%\gfn-auto-vpn\`에 저장되고, WebView2 캐시는 `%LOCALAPPDATA%\gfn-auto-vpn\WebView2\`에 분리 저장됩니다.
+
+### 자동 버전 확인 및 업데이트
+* **GFN Auto VPN 앱 업데이트**: 상단 헤더에서 현재 앱 버전과 GitHub 최신 릴리즈를 자동 비교하며, 새 버전이 있으면 **원클릭 다운로드 → 자동 교체 및 재시작**을 지원합니다.
+* **미꾸라지 VPN 업데이트**: 미꾸라지 행에서 현재 설치 버전과 공식 릴리즈(`mudfish.net/releases/`) 최신 버전을 자동 비교하며, 새 버전이 있거나 미설치 상태일 때 **원클릭 다운로드 및 설치 프로그램 실행**을 지원합니다.
 
 ### Steam Deck (SteamOS)
 1. **데스크탑 모드**에서 공식 GeForce NOW 앱(`com.nvidia.geforcenow` Flatpak)과 미꾸라지 Linux 버전(`/opt/mudfish/<버전>/bin/mudrun-headless`)을 설치합니다.
@@ -69,6 +76,7 @@
 * `-config <경로>` : 특정 `config.json` 지정
 * `-dry-run` : 미꾸라지를 실제로 켜고 끄지 않고 GFN 로그 감지 타이밍만 테스트
 * `-watch-only` : GFN 앱을 자동 실행하지 않고, 이미 켜져 있거나 직접 켠 GFN 앱만 감시
+* `-version` : 현재 앱 버전 출력 후 종료
 * `-check-ip` : 현재 공인 IP와 국가 코드 확인
 
 `config.json` 주요 옵션:

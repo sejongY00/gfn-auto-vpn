@@ -35,38 +35,43 @@ type LogEntry struct {
 }
 
 type DashboardSnapshot struct {
-	OS           string            `json:"os"`
-	Arch         string            `json:"arch"`
-	DryRun       bool              `json:"dry_run"`
-	ConfigPath   string            `json:"config_path"`
-	ConfigExists bool              `json:"config_exists"`
-	Config       Config            `json:"config"`
-	GFN          GFNLiveStatus     `json:"gfn"`
-	Mudfish      MudfishLiveStatus `json:"mudfish"`
-	Automation   AutomationStatus  `json:"automation"`
-	Logs         []LogEntry        `json:"logs"`
-	PublicIP     *IPInfo           `json:"public_ip,omitempty"`
-	UpdatedAt    string            `json:"updated_at"`
+	AppVersion    string              `json:"app_version"`
+	OS            string              `json:"os"`
+	Arch          string              `json:"arch"`
+	DryRun        bool                `json:"dry_run"`
+	ConfigPath    string              `json:"config_path"`
+	ConfigExists  bool                `json:"config_exists"`
+	Config        Config              `json:"config"`
+	GFN           GFNLiveStatus       `json:"gfn"`
+	Mudfish       MudfishLiveStatus   `json:"mudfish"`
+	MudfishUpdate MudfishUpdateStatus `json:"mudfish_update"`
+	AppUpdate     AppUpdateStatus     `json:"app_update"`
+	Automation    AutomationStatus    `json:"automation"`
+	Logs          []LogEntry          `json:"logs"`
+	PublicIP      *IPInfo             `json:"public_ip,omitempty"`
+	UpdatedAt     string              `json:"updated_at"`
 }
 
 type AutomationEngine struct {
 	cfgPath string
 	dryRun  bool
 
-	mu             sync.RWMutex
-	cfg            Config
-	configExists   bool
-	vpn            *MudfishController
-	autoCancel     context.CancelFunc
-	autoDone       chan struct{}
-	autoStatus     AutomationStatus
-	sessionState   string
-	lastGFN        GFNLiveStatus
-	lastMudfish    MudfishLiveStatus
-	publicIP       *IPInfo
-	logs           []LogEntry
-	subscribers    map[chan struct{}]struct{}
-	pollCancel     context.CancelFunc
+	mu            sync.RWMutex
+	cfg           Config
+	configExists  bool
+	vpn           *MudfishController
+	autoCancel    context.CancelFunc
+	autoDone      chan struct{}
+	autoStatus    AutomationStatus
+	sessionState  string
+	lastGFN       GFNLiveStatus
+	lastMudfish   MudfishLiveStatus
+	mudfishUpdate MudfishUpdateStatus
+	appUpdate     AppUpdateStatus
+	publicIP      *IPInfo
+	logs          []LogEntry
+	subscribers   map[chan struct{}]struct{}
+	pollCancel    context.CancelFunc
 }
 
 func NewAutomationEngine(cfgPath string, cfg Config, configExists bool, dryRun bool) *AutomationEngine {
@@ -80,6 +85,13 @@ func NewAutomationEngine(cfgPath string, cfg Config, configExists bool, dryRun b
 			Running:    false,
 			Phase:      "idle",
 			PhaseLabel: "대기 중",
+		},
+		mudfishUpdate: MudfishUpdateStatus{
+			State: "idle",
+		},
+		appUpdate: AppUpdateStatus{
+			InstalledVersion: normalizeVersionTag(AppVersion),
+			State:            "idle",
 		},
 		sessionState: "idle",
 		subscribers:  make(map[chan struct{}]struct{}),
@@ -224,6 +236,18 @@ func (e *AutomationEngine) RefreshDiagnostics() {
 	e.configExists = cfgExists
 	e.lastGFN = gfnStatus
 	e.lastMudfish = mudfishStatus
+	if mudfishStatus.Version != "" {
+		e.mudfishUpdate.InstalledVersion = mudfishStatus.Version
+		if e.mudfishUpdate.LatestVersion != "" && e.mudfishUpdate.State != "downloading" && e.mudfishUpdate.State != "checking" {
+			avail := compareSemver(mudfishStatus.Version, e.mudfishUpdate.LatestVersion) < 0
+			e.mudfishUpdate.UpdateAvailable = avail
+			if !avail {
+				e.mudfishUpdate.State = "up_to_date"
+			} else if e.mudfishUpdate.State == "up_to_date" {
+				e.mudfishUpdate.State = "available"
+			}
+		}
+	}
 	e.mu.Unlock()
 	e.notify()
 }
@@ -255,18 +279,21 @@ func (e *AutomationEngine) Snapshot() DashboardSnapshot {
 	}
 
 	return DashboardSnapshot{
-		OS:           runtime.GOOS,
-		Arch:         runtime.GOARCH,
-		DryRun:       e.dryRun,
-		ConfigPath:   e.cfgPath,
-		ConfigExists: e.configExists,
-		Config:       e.cfg,
-		GFN:          e.lastGFN,
-		Mudfish:      e.lastMudfish,
-		Automation:   e.autoStatus,
-		Logs:         logsCopy,
-		PublicIP:     ipCopy,
-		UpdatedAt:    time.Now().Format("15:04:05"),
+		AppVersion:    normalizeVersionTag(AppVersion),
+		OS:            runtime.GOOS,
+		Arch:          runtime.GOARCH,
+		DryRun:        e.dryRun,
+		ConfigPath:    e.cfgPath,
+		ConfigExists:  e.configExists,
+		Config:        e.cfg,
+		GFN:           e.lastGFN,
+		Mudfish:       e.lastMudfish,
+		MudfishUpdate: e.mudfishUpdate,
+		AppUpdate:     e.appUpdate,
+		Automation:    e.autoStatus,
+		Logs:          logsCopy,
+		PublicIP:      ipCopy,
+		UpdatedAt:     time.Now().Format("15:04:05"),
 	}
 }
 
@@ -316,6 +343,326 @@ func (e *AutomationEngine) ManualLaunchMudfish() error {
 		e.RefreshDiagnostics()
 	}()
 	return err
+}
+
+func (e *AutomationEngine) CheckMudfishUpdate(ctx context.Context) (MudfishUpdateStatus, error) {
+	e.mu.Lock()
+	if e.mudfishUpdate.State == "downloading" {
+		st := e.mudfishUpdate
+		e.mu.Unlock()
+		return st, nil
+	}
+	installedVer := e.lastMudfish.Version
+	if installedVer == "" {
+		installedVer = detectInstalledMudfishVersion(e.cfg.MudfishBinaryPath)
+	}
+	e.mudfishUpdate.InstalledVersion = installedVer
+	e.mudfishUpdate.State = "checking"
+	e.mudfishUpdate.LastError = ""
+	e.mu.Unlock()
+	e.notify()
+
+	latestVer, fileName, dlURL, err := fetchLatestMudfishRelease(ctx, mudfishReleasesBaseURL)
+	if err != nil {
+		e.mu.Lock()
+		e.mudfishUpdate.State = "error"
+		e.mudfishUpdate.LastError = err.Error()
+		st := e.mudfishUpdate
+		e.mu.Unlock()
+		e.notify()
+		return st, err
+	}
+
+	updateAvail := installedVer == "" || compareSemver(installedVer, latestVer) < 0
+	state := "up_to_date"
+	if updateAvail {
+		state = "available"
+	}
+
+	e.mu.Lock()
+	e.mudfishUpdate = MudfishUpdateStatus{
+		InstalledVersion: installedVer,
+		LatestVersion:    latestVer,
+		DownloadURL:      dlURL,
+		FileName:         fileName,
+		UpdateAvailable:  updateAvail,
+		State:            state,
+		Progress:         0,
+		LastError:        "",
+		CheckedAt:        time.Now().Format("15:04:05"),
+	}
+	st := e.mudfishUpdate
+	e.mu.Unlock()
+	e.notify()
+
+	if installedVer != "" && updateAvail {
+		log.Printf("[업데이트] 미꾸라지 새 버전 발견: v%s → v%s (%s)", installedVer, latestVer, fileName)
+	} else if installedVer != "" {
+		log.Printf("[업데이트] 미꾸라지가 최신 버전입니다 (v%s).", installedVer)
+	} else {
+		log.Printf("[업데이트] 미꾸라지 최신 설치 버전 확인: v%s (%s)", latestVer, fileName)
+	}
+	return st, nil
+}
+
+func (e *AutomationEngine) StartMudfishUpdate() error {
+	e.mu.Lock()
+	if e.autoCancel != nil {
+		e.mu.Unlock()
+		return fmt.Errorf("자동화가 실행 중입니다. 먼저 중지한 뒤 미꾸라지를 업데이트하세요")
+	}
+	if e.mudfishUpdate.State == "downloading" {
+		e.mu.Unlock()
+		return fmt.Errorf("미꾸라지 설치 파일을 이미 다운로드 중입니다")
+	}
+	dlURL := e.mudfishUpdate.DownloadURL
+	fileName := e.mudfishUpdate.FileName
+	latestVer := e.mudfishUpdate.LatestVersion
+	vpn := e.vpn
+	e.mu.Unlock()
+
+	if dlURL == "" || fileName == "" {
+		ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+		st, err := e.CheckMudfishUpdate(ctx)
+		cancel()
+		if err != nil {
+			return err
+		}
+		dlURL = st.DownloadURL
+		fileName = st.FileName
+		latestVer = st.LatestVersion
+	}
+
+	e.mu.Lock()
+	e.mudfishUpdate.State = "downloading"
+	e.mudfishUpdate.Progress = 0
+	e.mudfishUpdate.LastError = ""
+	e.mu.Unlock()
+	e.notify()
+
+	go func() {
+		if vpn.IsRunning() {
+			log.Printf("[업데이트] 업데이트 전 실행 중인 미꾸라지 VPN 연결을 해제합니다...")
+			_ = vpn.Disconnect()
+			e.RefreshDiagnostics()
+		}
+
+		log.Printf("[업데이트] 미꾸라지 v%s 설치 파일 다운로드 중... (%s)", latestVer, fileName)
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+		defer cancel()
+
+		path, err := downloadMudfishInstaller(ctx, dlURL, fileName, func(pct int) {
+			e.mu.Lock()
+			if e.mudfishUpdate.Progress != pct {
+				e.mudfishUpdate.Progress = pct
+				e.mu.Unlock()
+				e.notify()
+				return
+			}
+			e.mu.Unlock()
+		})
+		if err != nil {
+			log.Printf("[오류] 미꾸라지 다운로드 실패: %v", err)
+			e.mu.Lock()
+			e.mudfishUpdate.State = "error"
+			e.mudfishUpdate.LastError = err.Error()
+			e.mu.Unlock()
+			e.notify()
+			return
+		}
+
+		log.Printf("[업데이트] 다운로드 완료 → 설치 프로그램 실행 중 (%s)", path)
+		if err := launchMudfishInstaller(path); err != nil {
+			log.Printf("[오류] 미꾸라지 설치 프로그램 실행 실패: %v", err)
+			e.mu.Lock()
+			e.mudfishUpdate.State = "error"
+			e.mudfishUpdate.LastError = err.Error()
+			e.mu.Unlock()
+			e.notify()
+			return
+		}
+
+		e.mu.Lock()
+		e.mudfishUpdate.State = "launched"
+		e.mudfishUpdate.Progress = 100
+		e.mudfishUpdate.LastError = ""
+		e.mu.Unlock()
+		e.notify()
+
+		if runtime.GOOS == "linux" {
+			log.Printf("[업데이트] 다운로드 완료: 터미널에서 `sudo sh %s` 로 설치하세요.", path)
+		} else {
+			log.Printf("[업데이트] 미꾸라지 v%s 설치 프로그램을 실행했습니다. 설치 완료 후 버전이 자동 갱신됩니다.", latestVer)
+		}
+	}()
+
+	return nil
+}
+
+func (e *AutomationEngine) CheckAppUpdate(ctx context.Context) (AppUpdateStatus, error) {
+	e.mu.Lock()
+	if e.appUpdate.State == "downloading" || e.appUpdate.State == "restarting" {
+		st := e.appUpdate
+		e.mu.Unlock()
+		return st, nil
+	}
+	installedVer := normalizeVersionTag(AppVersion)
+	e.appUpdate.InstalledVersion = installedVer
+	e.appUpdate.State = "checking"
+	e.appUpdate.LastError = ""
+	e.mu.Unlock()
+	e.notify()
+
+	latestVer, relURL, assetName, dlURL, err := fetchLatestAppRelease(ctx, "", AppRepo)
+	if err != nil {
+		e.mu.Lock()
+		e.appUpdate.State = "error"
+		e.appUpdate.LastError = err.Error()
+		st := e.appUpdate
+		e.mu.Unlock()
+		e.notify()
+		return st, err
+	}
+
+	avail := isAppUpdateAvailable(installedVer, latestVer)
+	state := "up_to_date"
+	if avail {
+		state = "available"
+	}
+
+	e.mu.Lock()
+	e.appUpdate = AppUpdateStatus{
+		InstalledVersion: installedVer,
+		LatestVersion:    latestVer,
+		ReleaseURL:       relURL,
+		DownloadURL:      dlURL,
+		AssetName:        assetName,
+		UpdateAvailable:  avail,
+		State:            state,
+		Progress:         0,
+		LastError:        "",
+		CheckedAt:        time.Now().Format("15:04:05"),
+	}
+	st := e.appUpdate
+	e.mu.Unlock()
+	e.notify()
+
+	if avail {
+		log.Printf("[업데이트] GFN Auto VPN 새 버전 발견: v%s → v%s", installedVer, latestVer)
+	} else {
+		log.Printf("[업데이트] GFN Auto VPN 최신 릴리즈 확인 완료 (현재: %s, 최신: v%s)", installedVer, latestVer)
+	}
+	return st, nil
+}
+
+func (e *AutomationEngine) StartAppUpdate(quitFunc func()) error {
+	e.mu.Lock()
+	if e.autoCancel != nil {
+		e.mu.Unlock()
+		return fmt.Errorf("자동화가 실행 중입니다. 먼저 중지한 뒤 앱을 업데이트하세요")
+	}
+	if e.appUpdate.State == "downloading" || e.appUpdate.State == "restarting" {
+		e.mu.Unlock()
+		return fmt.Errorf("앱 업데이트가 이미 진행 중입니다")
+	}
+	dlURL := e.appUpdate.DownloadURL
+	assetName := e.appUpdate.AssetName
+	relURL := e.appUpdate.ReleaseURL
+	latestVer := e.appUpdate.LatestVersion
+	vpn := e.vpn
+	e.mu.Unlock()
+
+	if latestVer == "" {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		st, err := e.CheckAppUpdate(ctx)
+		cancel()
+		if err != nil {
+			return err
+		}
+		dlURL = st.DownloadURL
+		assetName = st.AssetName
+		relURL = st.ReleaseURL
+		latestVer = st.LatestVersion
+	}
+
+	// If this OS does not yet have a direct binary asset in the latest release, open the GitHub Release page.
+	if dlURL == "" || assetName == "" {
+		if relURL != "" {
+			log.Printf("[업데이트] 현재 OS용 자동 업데이트 파일이 릴리즈에 없어 릴리즈 페이지를 엽니다: %s", relURL)
+			_ = openBrowserURL(relURL)
+			return nil
+		}
+		return fmt.Errorf("현재 OS(%s/%s)용 업데이트 파일을 찾을 수 없습니다", runtime.GOOS, runtime.GOARCH)
+	}
+
+	e.mu.Lock()
+	e.appUpdate.State = "downloading"
+	e.appUpdate.Progress = 0
+	e.appUpdate.LastError = ""
+	e.mu.Unlock()
+	e.notify()
+
+	go func() {
+		if vpn.IsRunning() {
+			log.Printf("[업데이트] 앱 업데이트 전 미꾸라지 VPN 연결을 안전하게 해제합니다...")
+			_ = vpn.Disconnect()
+			e.RefreshDiagnostics()
+		}
+
+		log.Printf("[업데이트] GFN Auto VPN v%s 다운로드 중... (%s)", latestVer, assetName)
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+		defer cancel()
+
+		path, err := downloadMudfishInstaller(ctx, dlURL, assetName, func(pct int) {
+			e.mu.Lock()
+			if e.appUpdate.Progress != pct {
+				e.appUpdate.Progress = pct
+				e.mu.Unlock()
+				e.notify()
+				return
+			}
+			e.mu.Unlock()
+		})
+		if err != nil {
+			log.Printf("[오류] 앱 업데이트 다운로드 실패: %v", err)
+			e.mu.Lock()
+			e.appUpdate.State = "error"
+			e.appUpdate.LastError = err.Error()
+			e.mu.Unlock()
+			e.notify()
+			return
+		}
+
+		log.Printf("[업데이트] 다운로드 완료 → 새 버전(v%s) 적용 및 재시작 중...", latestVer)
+		restarted, err := applyAppUpdateOnPlatform(path)
+		if err != nil {
+			log.Printf("[오류] 앱 업데이트 적용 실패: %v", err)
+			e.mu.Lock()
+			e.appUpdate.State = "error"
+			e.appUpdate.LastError = err.Error()
+			e.mu.Unlock()
+			e.notify()
+			return
+		}
+
+		e.mu.Lock()
+		if restarted {
+			e.appUpdate.State = "restarting"
+		} else {
+			e.appUpdate.State = "available"
+		}
+		e.appUpdate.Progress = 100
+		e.appUpdate.LastError = ""
+		e.mu.Unlock()
+		e.notify()
+
+		if restarted && quitFunc != nil {
+			time.Sleep(250 * time.Millisecond)
+			quitFunc()
+		}
+	}()
+
+	return nil
 }
 
 func (e *AutomationEngine) ManualLaunchGFN() error {

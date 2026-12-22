@@ -4,12 +4,21 @@ set -euo pipefail
 cd "$(dirname "$0")"
 mkdir -p dist
 
-echo "=== 0. Building shadcn/ui + Hallmark Frontend (Vite -> ./ui) ==="
+APP_VERSION="${APP_VERSION:-}"
+if [[ -z "$APP_VERSION" ]]; then
+  APP_VERSION="$(git describe --tags --abbrev=0 2>/dev/null | sed 's/^[vV]//' || true)"
+fi
+if [[ -z "$APP_VERSION" ]]; then
+  APP_VERSION="1.0.0"
+fi
+LDFLAGS_COMMON="-s -w -X main.AppVersion=${APP_VERSION}"
+
+echo "=== 0. Building shadcn/ui + Hallmark Frontend (v${APP_VERSION}, Vite -> ./ui) ==="
 (cd frontend && npm run build)
 
 echo "=== 1. Building macOS Native App (Universal arm64 + amd64, Cocoa WKWebView) ==="
-CGO_ENABLED=1 GOOS=darwin GOARCH=arm64 go build -ldflags="-s -w" -o dist/gfn-auto-vpn-macos-arm64 .
-CGO_ENABLED=1 GOOS=darwin GOARCH=amd64 go build -ldflags="-s -w" -o dist/gfn-auto-vpn-macos-amd64 .
+CGO_ENABLED=1 GOOS=darwin GOARCH=arm64 go build -ldflags="${LDFLAGS_COMMON}" -o dist/gfn-auto-vpn-macos-arm64 .
+CGO_ENABLED=1 GOOS=darwin GOARCH=amd64 go build -ldflags="${LDFLAGS_COMMON}" -o dist/gfn-auto-vpn-macos-amd64 .
 
 APP_DIR="dist/GFN Auto VPN.app"
 rm -rf "$APP_DIR"
@@ -34,7 +43,7 @@ if swift scripts/make_icon.swift "$ICON_TMP/icon_1024.png" 2>/dev/null; then
   iconutil -c icns "$ICONSET" -o "$APP_DIR/Contents/Resources/AppIcon.icns"
 fi
 
-cat > "$APP_DIR/Contents/Info.plist" << 'EOF'
+cat > "$APP_DIR/Contents/Info.plist" << EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -56,7 +65,7 @@ cat > "$APP_DIR/Contents/Info.plist" << 'EOF'
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>
-  <string>1.0.0</string>
+  <string>${APP_VERSION}</string>
   <key>CFBundleVersion</key>
   <string>1</string>
   <key>LSMinimumSystemVersion</key>
@@ -72,10 +81,11 @@ codesign --force --deep --sign - "$APP_DIR" >/dev/null 2>&1 || true
 
 if [[ "${1:-}" != "--macos-only" ]]; then
   echo "=== 2. Building Windows Native GUI Executable (WebView2, no console window) ==="
-  CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -ldflags="-H=windowsgui -s -w" -o dist/GFN-Auto-VPN-windows-amd64.exe .
+  go run scripts/gen_winres.go
+  CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -ldflags="-H=windowsgui ${LDFLAGS_COMMON}" -o dist/GFN-Auto-VPN-windows-amd64.exe .
 
   echo "=== 3. Building Steam Deck / Linux Executable (App-window + -cli mode) ==="
-  CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="-s -w" -o dist/gfn-auto-vpn-steamdeck-linux-amd64 .
+  CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="${LDFLAGS_COMMON}" -o dist/gfn-auto-vpn-steamdeck-linux-amd64 .
 fi
 
 echo ""

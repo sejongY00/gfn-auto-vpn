@@ -8,7 +8,21 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
+	"unsafe"
 )
+
+var (
+	modUser32                    = syscall.NewLazyDLL("user32.dll")
+	procEnumWindows              = modUser32.NewProc("EnumWindows")
+	procGetWindowThreadProcessId = modUser32.NewProc("GetWindowThreadProcessId")
+	procIsWindowVisible          = modUser32.NewProc("IsWindowVisible")
+	procIsIconic                 = modUser32.NewProc("IsIconic")
+	procShowWindow               = modUser32.NewProc("ShowWindow")
+	procSetForegroundWindow      = modUser32.NewProc("SetForegroundWindow")
+)
+
+const swRestore = 9
 
 func detectWindowsGFNPath() string {
 	home, _ := resolveRealUserHome()
@@ -38,18 +52,82 @@ func detectGFNApp(cfg Config) (string, bool) {
 }
 
 func launchGFNApp(cfg Config) error {
+	if pids := findProcessIDsByName("GeForceNOW.exe"); len(pids) > 0 {
+		if bringProcessWindowToFront(pids) {
+			return nil
+		}
+	}
+
 	exePath, _ := detectGFNApp(cfg)
 	cmd := exec.Command(exePath)
+	cmd.Dir = filepath.Dir(exePath)
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("GeForce NOW 실행 실패 (%s): %w", exePath, err)
 	}
 	return nil
 }
 
+// isGFNRunning uses the native Win32 Toolhelp snapshot API instead of spawning tasklist.exe,
+// avoiding any console window flashes in GUI builds and running in <1ms.
 func isGFNRunning() bool {
-	out, err := exec.Command("tasklist", "/FI", "IMAGENAME eq GeForceNOW.exe", "/NH").Output()
+	return len(findProcessIDsByName("GeForceNOW.exe")) > 0
+}
+
+func findProcessIDsByName(targetExe string) []uint32 {
+	snap, err := syscall.CreateToolhelp32Snapshot(syscall.TH32CS_SNAPPROCESS, 0)
 	if err != nil {
+		return nil
+	}
+	defer syscall.CloseHandle(snap)
+
+	var pe syscall.ProcessEntry32
+	pe.Size = uint32(unsafe.Sizeof(pe))
+	if err := syscall.Process32First(snap, &pe); err != nil {
+		return nil
+	}
+
+	var pids []uint32
+	for {
+		name := syscall.UTF16ToString(pe.ExeFile[:])
+		if strings.EqualFold(name, targetExe) {
+			pids = append(pids, pe.ProcessID)
+		}
+		if err := syscall.Process32Next(snap, &pe); err != nil {
+			break
+		}
+	}
+	return pids
+}
+
+func bringProcessWindowToFront(pids []uint32) bool {
+	pidSet := make(map[uint32]struct{}, len(pids))
+	for _, pid := range pids {
+		pidSet[pid] = struct{}{}
+	}
+
+	var foundHWND uintptr
+	cb := syscall.NewCallback(func(hwnd uintptr, lparam uintptr) uintptr {
+		vis, _, _ := procIsWindowVisible.Call(hwnd)
+		if vis == 0 {
+			return 1
+		}
+		var pid uint32
+		procGetWindowThreadProcessId.Call(hwnd, uintptr(unsafe.Pointer(&pid)))
+		if _, ok := pidSet[pid]; ok {
+			foundHWND = hwnd
+			return 0
+		}
+		return 1
+	})
+	procEnumWindows.Call(cb, 0)
+
+	if foundHWND == 0 {
 		return false
 	}
-	return strings.Contains(strings.ToLower(string(out)), "geforcenow.exe")
+	iconic, _, _ := procIsIconic.Call(foundHWND)
+	if iconic != 0 {
+		procShowWindow.Call(foundHWND, swRestore)
+	}
+	procSetForegroundWindow.Call(foundHWND)
+	return true
 }

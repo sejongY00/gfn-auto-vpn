@@ -38,5 +38,6 @@ jobs:
 
       - name: Cross-compile Windows & Linux Binaries
         run: |
+          go run scripts/gen_winres.go
           CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -ldflags="-H=windowsgui -s -w" -o /tmp/gfn-auto-vpn.exe .
           CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="-s -w" -o /tmp/gfn-auto-vpn-linux .

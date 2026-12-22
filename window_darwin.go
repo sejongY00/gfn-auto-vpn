@@ -53,15 +53,19 @@ package main
     NSRect frame = NSMakeRect(0, 0, self.winWidth, self.winHeight);
     NSWindowStyleMask style = NSWindowStyleMaskTitled |
                               NSWindowStyleMaskClosable |
-                              NSWindowStyleMaskMiniaturizable;
+                              NSWindowStyleMaskMiniaturizable |
+                              NSWindowStyleMaskFullSizeContentView;
 
     self.window = [[NSWindow alloc] initWithContentRect:frame
                                               styleMask:style
                                                 backing:NSBackingStoreBuffered
                                                   defer:NO];
     [self.window setTitle:self.windowTitle];
+    [self.window setTitleVisibility:NSWindowTitleHidden];
+    [self.window setTitlebarAppearsTransparent:YES];
+    [self.window setMovableByWindowBackground:YES];
     [self.window setAppearance:[NSAppearance appearanceNamed:NSAppearanceNameDarkAqua]];
-    [self.window setBackgroundColor:[NSColor colorWithRed:10.0/255.0 green:12.0/255.0 blue:16.0/255.0 alpha:1.0]];
+    [self.window setBackgroundColor:[NSColor colorWithRed:8.0/255.0 green:10.0/255.0 blue:13.0/255.0 alpha:1.0]];
     [self.window center];
     [self.window setDelegate:self];
 

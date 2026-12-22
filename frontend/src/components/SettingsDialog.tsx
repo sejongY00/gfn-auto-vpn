@@ -88,7 +88,7 @@ export function SettingsDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent>
         <DialogHeader>
-          <DialogTitle>설정</DialogTitle>
+          <DialogTitle>앱 설정</DialogTitle>
         </DialogHeader>
 
         <div

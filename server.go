@@ -44,6 +44,12 @@ func (s *UIServer) Handler() http.Handler {
 	mux.HandleFunc("/api/vpn/start", s.handleVPNStart)
 	mux.HandleFunc("/api/vpn/stop", s.handleVPNStop)
 	mux.HandleFunc("/api/mudfish/launch", s.handleMudfishLaunch)
+	mux.HandleFunc("/api/mudfish/web", s.handleMudfishWeb)
+	mux.HandleFunc("/api/open/github", s.handleOpenGitHub)
+	mux.HandleFunc("/api/mudfish/update/check", s.handleMudfishUpdateCheck)
+	mux.HandleFunc("/api/mudfish/update/install", s.handleMudfishUpdateInstall)
+	mux.HandleFunc("/api/app/update/check", s.handleAppUpdateCheck)
+	mux.HandleFunc("/api/app/update/install", s.handleAppUpdateInstall)
 	mux.HandleFunc("/api/gfn/launch", s.handleGFNLaunch)
 	mux.HandleFunc("/api/refresh", s.handleRefresh)
 	mux.HandleFunc("/api/ip", s.handleIP)
@@ -198,6 +204,91 @@ func (s *UIServer) handleMudfishLaunch(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
+func (s *UIServer) handleMudfishWeb(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	snap := s.engine.Snapshot()
+	port := snap.Config.MudfishPort
+	if port <= 0 {
+		port = 8282
+	}
+	target := fmt.Sprintf("http://127.0.0.1:%d", port)
+	if err := openBrowserURL(target); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "url": target})
+}
+
+func (s *UIServer) handleOpenGitHub(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	target := fmt.Sprintf("https://github.com/%s", AppRepo)
+	if err := openBrowserURL(target); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "url": target})
+}
+
+func (s *UIServer) handleMudfishUpdateCheck(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
+	defer cancel()
+	st, err := s.engine.CheckMudfishUpdate(ctx)
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, st)
+}
+
+func (s *UIServer) handleMudfishUpdateInstall(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	if err := s.engine.StartMudfishUpdate(); err != nil {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]any{"ok": true})
+}
+
+func (s *UIServer) handleAppUpdateCheck(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+	st, err := s.engine.CheckAppUpdate(ctx)
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, st)
+}
+
+func (s *UIServer) handleAppUpdateInstall(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	if err := s.engine.StartAppUpdate(s.quitFunc); err != nil {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]any{"ok": true})
+}
+
 func (s *UIServer) handleGFNLaunch(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		w.WriteHeader(http.StatusMethodNotAllowed)
@@ -252,8 +343,12 @@ func (s *UIServer) handleQuit(w http.ResponseWriter, r *http.Request) {
 func listenLoopback(preferredPort int) (net.Listener, string, error) {
 	if preferredPort > 0 {
 		addr := fmt.Sprintf("127.0.0.1:%d", preferredPort)
-		if ln, err := net.Listen("tcp", addr); err == nil {
-			return ln, "http://" + ln.Addr().String(), nil
+		// Brief retry window so a self-updated restarted instance can cleanly reclaim the port.
+		for attempt := 0; attempt < 6; attempt++ {
+			if ln, err := net.Listen("tcp", addr); err == nil {
+				return ln, "http://" + ln.Addr().String(), nil
+			}
+			time.Sleep(150 * time.Millisecond)
 		}
 	}
 	ln, err := net.Listen("tcp", "127.0.0.1:0")

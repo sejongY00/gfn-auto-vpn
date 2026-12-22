@@ -1,6 +1,8 @@
 # Compiled outputs & installers
 dist/
 *.exe
+*.syso
+scripts/app.ico
 *.app/
 *.dmg
 *.zip

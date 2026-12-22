@@ -15,6 +15,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -32,21 +34,29 @@ jobs:
         working-directory: frontend
         run: npm ci
 
-      - name: Build macOS Universal App (.app)
+      - name: Build macOS Universal App (.app) & Windows Native GUI (.exe)
         run: |
           chmod +x build.sh
-          ./build.sh --macos-only
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            APP_VERSION="${GITHUB_REF_NAME#v}"
+          else
+            APP_VERSION="$(git describe --tags --abbrev=0 2>/dev/null | sed 's/^[vV]//' || echo 1.0.0)"
+          fi
+          export APP_VERSION
+          ./build.sh
           go vet ./...
           go test -v ./...
           ditto -c -k --keepParent "dist/GFN Auto VPN.app" "dist/GFN-Auto-VPN-macos-universal.zip"
 
-      - name: Upload Build Artifact
+      - name: Upload Build Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: gfn-auto-vpn-macos
-          path: dist/GFN-Auto-VPN-macos-universal.zip
+          name: gfn-auto-vpn-release-assets
+          path: |
+            dist/GFN-Auto-VPN-macos-universal.zip
+            dist/GFN-Auto-VPN-windows-amd64.exe
 
-      - name: Create GitHub Release (macOS only)
+      - name: Create GitHub Release (macOS + Windows)
         if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -54,5 +64,6 @@ jobs:
           TAG="${GITHUB_REF_NAME}"
           gh release create "$TAG" \
             "dist/GFN-Auto-VPN-macos-universal.zip" \
-            --title "GFN Auto VPN $TAG (macOS)" \
+            "dist/GFN-Auto-VPN-windows-amd64.exe" \
+            --title "GFN Auto VPN $TAG (macOS · Windows)" \
             --generate-notes

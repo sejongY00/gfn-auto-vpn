@@ -70,3 +70,24 @@ func TestUIServerEmbeddedIndexAndConfigSave(t *testing.T) {
 		t.Fatalf("unexpected saved config: mode=%s delay=%d", snap.Config.VPNMode, snap.Config.DisconnectDelaySec)
 	}
 }
+
+type failingWriter struct{}
+
+func (failingWriter) Write(p []byte) (int, error) {
+	return 0, bytes.ErrTooLarge
+}
+
+func TestBestEffortMultiWriterContinuesAfterError(t *testing.T) {
+	var buf bytes.Buffer
+	w := bestEffortMultiWriter(failingWriter{}, &buf)
+	n, err := w.Write([]byte("hello windowsgui\n"))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if n != len("hello windowsgui\n") {
+		t.Fatalf("wrote %d bytes, want %d", n, len("hello windowsgui\n"))
+	}
+	if buf.String() != "hello windowsgui\n" {
+		t.Fatalf("downstream writer got %q, want %q", buf.String(), "hello windowsgui\n")
+	}
+}

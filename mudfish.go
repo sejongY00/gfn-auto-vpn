@@ -90,6 +90,7 @@ func (m *MudfishController) LiveStatus(ctx context.Context) MudfishLiveStatus {
 	ls := MudfishLiveStatus{
 		Installed:       installed,
 		BinaryPath:      binPath,
+		Version:         detectInstalledMudfishVersion(binPath),
 		TunnelConnected: m.tunnelReadyFn(),
 	}
 

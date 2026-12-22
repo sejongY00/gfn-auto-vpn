@@ -99,7 +99,7 @@ func (w *LogWatcher) Watch(ctx context.Context, events chan<- GFNEvent) {
 	defer closeFile()
 
 	// Start at current end of file so old sessions don't trigger actions.
-	if f, err := os.Open(w.path); err == nil {
+	if f, err := openLogFile(w.path); err == nil {
 		if fi, statErr := f.Stat(); statErr == nil {
 			offset = fi.Size()
 			prevFi = fi
@@ -140,12 +140,16 @@ func (w *LogWatcher) Watch(ctx context.Context, events chan<- GFNEvent) {
 
 			if rotated {
 				closeFile()
-				f, openErr := os.Open(w.path)
+				f, openErr := openLogFile(w.path)
 				if openErr != nil {
 					continue
 				}
 				file = f
-				prevFi = fi
+				if openedFi, statErr := f.Stat(); statErr == nil {
+					prevFi = openedFi
+				} else {
+					prevFi = fi
+				}
 				offset = 0
 				buf = ""
 			}
