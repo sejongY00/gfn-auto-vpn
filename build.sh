@@ -70,11 +70,13 @@ EOF
 # Ad-hoc sign the macOS .app bundle so it runs smoothly locally
 codesign --force --deep --sign - "$APP_DIR" >/dev/null 2>&1 || true
 
-echo "=== 2. Building Windows Native GUI Executable (WebView2, no console window) ==="
-CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -ldflags="-H=windowsgui -s -w" -o dist/GFN-Auto-VPN-windows-amd64.exe .
+if [[ "${1:-}" != "--macos-only" ]]; then
+  echo "=== 2. Building Windows Native GUI Executable (WebView2, no console window) ==="
+  CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -ldflags="-H=windowsgui -s -w" -o dist/GFN-Auto-VPN-windows-amd64.exe .
 
-echo "=== 3. Building Steam Deck / Linux Executable (App-window + -cli mode) ==="
-CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="-s -w" -o dist/gfn-auto-vpn-steamdeck-linux-amd64 .
+  echo "=== 3. Building Steam Deck / Linux Executable (App-window + -cli mode) ==="
+  CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="-s -w" -o dist/gfn-auto-vpn-steamdeck-linux-amd64 .
+fi
 
 echo ""
 echo "=== Build Complete ==="

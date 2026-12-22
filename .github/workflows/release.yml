@@ -32,24 +32,21 @@ jobs:
         working-directory: frontend
         run: npm ci
 
-      - name: Build All Platforms (macOS Universal .app, Windows .exe, Steam Deck Linux)
+      - name: Build macOS Universal App (.app)
         run: |
           chmod +x build.sh
-          ./build.sh
+          ./build.sh --macos-only
           go vet ./...
           go test -v ./...
           ditto -c -k --keepParent "dist/GFN Auto VPN.app" "dist/GFN-Auto-VPN-macos-universal.zip"
 
-      - name: Upload Build Artifacts
+      - name: Upload Build Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: gfn-auto-vpn-binaries
-          path: |
-            dist/GFN-Auto-VPN-macos-universal.zip
-            dist/GFN-Auto-VPN-windows-amd64.exe
-            dist/gfn-auto-vpn-steamdeck-linux-amd64
+          name: gfn-auto-vpn-macos
+          path: dist/GFN-Auto-VPN-macos-universal.zip
 
-      - name: Create GitHub Release
+      - name: Create GitHub Release (macOS only)
         if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -57,7 +54,5 @@ jobs:
           TAG="${GITHUB_REF_NAME}"
           gh release create "$TAG" \
             "dist/GFN-Auto-VPN-macos-universal.zip" \
-            "dist/GFN-Auto-VPN-windows-amd64.exe" \
-            "dist/gfn-auto-vpn-steamdeck-linux-amd64" \
-            --title "GFN Auto VPN $TAG" \
+            --title "GFN Auto VPN $TAG (macOS)" \
             --generate-notes
