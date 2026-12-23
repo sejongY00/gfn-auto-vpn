@@ -79,6 +79,9 @@ EOF
 # Ad-hoc sign the macOS .app bundle so it runs smoothly locally
 codesign --force --deep --sign - "$APP_DIR" >/dev/null 2>&1 || true
 
+echo "=== 1.5. Packaging macOS Universal DMG ==="
+bash scripts/make_dmg.sh "$APP_DIR" "dist/GFN-Auto-VPN-macos-universal.dmg" "GFN Auto VPN"
+
 if [[ "${1:-}" != "--macos-only" ]]; then
   echo "=== 2. Building Windows Native GUI Executable (WebView2, no console window) ==="
   go run scripts/gen_winres.go

@@ -26,8 +26,9 @@
 
 ## 2. OS별 실행 방법
 
-### macOS (Apple Silicon / Intel 공용 `.app`)
-* **`dist/GFN Auto VPN.app`**을 더블클릭(또는 `/Applications`로 드래그해서 설치)하면 **네이티브 macOS 앱 창(Cocoa + WKWebView)**으로 바로 열립니다! (`sudo` 불필요, 브라우저 탭 안 열림)
+### macOS (Apple Silicon / Intel 공용 `.dmg` · `.app`)
+* 릴리즈에서 **`GFN-Auto-VPN-macos-universal.dmg`**를 다운로드해 연 뒤 **`GFN Auto VPN.app`을 `Applications` 폴더로 드래그**해서 설치합니다.
+* 로컬 빌드 시에도 `dist/GFN Auto VPN.app`과 `dist/GFN-Auto-VPN-macos-universal.dmg`가 함께 생성됩니다. 실행하면 **네이티브 macOS 앱 창(Cocoa + WKWebView)**으로 바로 열립니다! (`sudo` 불필요, 브라우저 탭 안 열림)
 * 터미널에서 실행할 수도 있습니다:
   ```bash
   open "/Users/ysj7705/.gemini/antigravity/scratch/gfn-auto-vpn/dist/GFN Auto VPN.app"

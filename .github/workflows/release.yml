@@ -34,9 +34,9 @@ jobs:
         working-directory: frontend
         run: npm ci
 
-      - name: Build macOS Universal App (.app) & Windows Native GUI (.exe)
+      - name: Build macOS Universal App (.dmg) & Windows Native GUI (.exe)
         run: |
-          chmod +x build.sh
+          chmod +x build.sh scripts/make_dmg.sh
           if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
             APP_VERSION="${GITHUB_REF_NAME#v}"
           else
@@ -46,14 +46,14 @@ jobs:
           ./build.sh
           go vet ./...
           go test -v ./...
-          ditto -c -k --keepParent "dist/GFN Auto VPN.app" "dist/GFN-Auto-VPN-macos-universal.zip"
+          test -f "dist/GFN-Auto-VPN-macos-universal.dmg"
 
       - name: Upload Build Artifacts
         uses: actions/upload-artifact@v4
         with:
           name: gfn-auto-vpn-release-assets
           path: |
-            dist/GFN-Auto-VPN-macos-universal.zip
+            dist/GFN-Auto-VPN-macos-universal.dmg
             dist/GFN-Auto-VPN-windows-amd64.exe
 
       - name: Create GitHub Release (macOS + Windows)
@@ -63,7 +63,7 @@ jobs:
         run: |
           TAG="${GITHUB_REF_NAME}"
           gh release create "$TAG" \
-            "dist/GFN-Auto-VPN-macos-universal.zip" \
+            "dist/GFN-Auto-VPN-macos-universal.dmg" \
             "dist/GFN-Auto-VPN-windows-amd64.exe" \
             --title "GFN Auto VPN $TAG (macOS · Windows)" \
             --generate-notes

@@ -49,7 +49,7 @@ func selectAppReleaseAsset(assets []githubReleaseAsset, goos, goarch string) (na
 	case "windows":
 		exact = fmt.Sprintf("GFN-Auto-VPN-windows-%s.exe", goarch)
 	case "darwin":
-		exact = "GFN-Auto-VPN-macos-universal.zip"
+		exact = "GFN-Auto-VPN-macos-universal.dmg"
 	case "linux":
 		exact = fmt.Sprintf("gfn-auto-vpn-steamdeck-linux-%s", goarch)
 	}
@@ -59,7 +59,7 @@ func selectAppReleaseAsset(assets []githubReleaseAsset, goos, goarch string) (na
 		}
 	}
 
-	// Second pass: flexible suffix/keyword fallback
+	// Second pass: flexible suffix/keyword fallback (prefer .dmg on macOS)
 	for _, a := range assets {
 		low := strings.ToLower(a.Name)
 		switch goos {
@@ -68,11 +68,21 @@ func selectAppReleaseAsset(assets []githubReleaseAsset, goos, goarch string) (na
 				return a.Name, a.BrowserDownloadURL
 			}
 		case "darwin":
-			if strings.Contains(low, "macos") && strings.HasSuffix(low, ".zip") {
+			if strings.Contains(low, "macos") && strings.HasSuffix(low, ".dmg") {
 				return a.Name, a.BrowserDownloadURL
 			}
 		case "linux":
 			if strings.Contains(low, "linux") && strings.Contains(low, goarch) {
+				return a.Name, a.BrowserDownloadURL
+			}
+		}
+	}
+
+	// Third pass: legacy macOS .zip fallback for older releases
+	if goos == "darwin" {
+		for _, a := range assets {
+			low := strings.ToLower(a.Name)
+			if strings.Contains(low, "macos") && strings.HasSuffix(low, ".zip") {
 				return a.Name, a.BrowserDownloadURL
 			}
 		}

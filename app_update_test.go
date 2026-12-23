@@ -13,6 +13,7 @@ func TestParseGitHubLatestReleaseAndAssetSelection(t *testing.T) {
 		"html_url": "https://github.com/sejongY00/gfn-auto-vpn/releases/tag/v1.2.0",
 		"assets": [
 			{"name": "GFN-Auto-VPN-macos-universal.zip", "browser_download_url": "https://example.com/macos.zip"},
+			{"name": "GFN-Auto-VPN-macos-universal.dmg", "browser_download_url": "https://example.com/macos.dmg"},
 			{"name": "GFN-Auto-VPN-windows-amd64.exe", "browser_download_url": "https://example.com/win.exe"},
 			{"name": "gfn-auto-vpn-steamdeck-linux-amd64", "browser_download_url": "https://example.com/linux"}
 		]
@@ -27,13 +28,26 @@ func TestParseGitHubLatestReleaseAndAssetSelection(t *testing.T) {
 	}
 
 	ver, _, name, dl, err = parseGitHubLatestRelease(payload, "darwin", "arm64")
-	if err != nil || ver != "1.2.0" || name != "GFN-Auto-VPN-macos-universal.zip" || dl != "https://example.com/macos.zip" {
+	if err != nil || ver != "1.2.0" || name != "GFN-Auto-VPN-macos-universal.dmg" || dl != "https://example.com/macos.dmg" {
 		t.Fatalf("unexpected darwin release: ver=%q name=%q dl=%q err=%v", ver, name, dl, err)
 	}
 
 	ver, _, name, dl, err = parseGitHubLatestRelease(payload, "linux", "amd64")
 	if err != nil || ver != "1.2.0" || name != "gfn-auto-vpn-steamdeck-linux-amd64" || dl != "https://example.com/linux" {
 		t.Fatalf("unexpected linux release: ver=%q name=%q dl=%q err=%v", ver, name, dl, err)
+	}
+
+	// Legacy fallback: releases that only have a .zip macOS asset should still resolve.
+	legacyPayload := []byte(`{
+		"tag_name": "v1.1.1",
+		"html_url": "https://github.com/sejongY00/gfn-auto-vpn/releases/tag/v1.1.1",
+		"assets": [
+			{"name": "GFN-Auto-VPN-macos-universal.zip", "browser_download_url": "https://example.com/legacy-macos.zip"}
+		]
+	}`)
+	ver, _, name, dl, err = parseGitHubLatestRelease(legacyPayload, "darwin", "arm64")
+	if err != nil || ver != "1.1.1" || name != "GFN-Auto-VPN-macos-universal.zip" || dl != "https://example.com/legacy-macos.zip" {
+		t.Fatalf("unexpected legacy darwin release: ver=%q name=%q dl=%q err=%v", ver, name, dl, err)
 	}
 }
 

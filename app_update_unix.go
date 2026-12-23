@@ -20,6 +20,7 @@ func cleanupOldSelfUpdateBinary() {
 	if runtime.GOOS == "darwin" {
 		if appDir := macAppBundlePath(exePath); appDir != "" {
 			_ = os.RemoveAll(appDir + ".old")
+			_ = os.RemoveAll(appDir + ".new")
 		}
 	}
 	_ = os.Remove(exePath + ".old")
@@ -35,6 +36,40 @@ func macAppBundlePath(exePath string) string {
 	return clean[:idx+len(".app")]
 }
 
+func replaceMacAppBundle(appBundle, sourceApp string) (replaced bool, err error) {
+	stagedApp := appBundle + ".new"
+	_ = os.RemoveAll(stagedApp)
+	if out, copyErr := exec.Command("ditto", sourceApp, stagedApp).CombinedOutput(); copyErr != nil {
+		_ = os.RemoveAll(stagedApp)
+		// If the parent directory isn't writable (e.g., /Applications without admin perms),
+		// fall back to opening the downloaded installer instead of failing hard.
+		if strings.Contains(strings.ToLower(string(out)), "permission denied") {
+			return false, nil
+		}
+		return false, fmt.Errorf("앱 번들 스테이징 복사 실패: %w (%s)", copyErr, strings.TrimSpace(string(out)))
+	}
+
+	oldApp := appBundle + ".old"
+	_ = os.RemoveAll(oldApp)
+	if err := os.Rename(appBundle, oldApp); err != nil {
+		_ = os.RemoveAll(stagedApp)
+		return false, nil
+	}
+	if err := os.Rename(stagedApp, appBundle); err != nil {
+		_ = os.Rename(oldApp, appBundle)
+		_ = os.RemoveAll(stagedApp)
+		return false, fmt.Errorf("앱 번들 교체 실패: %w", err)
+	}
+	_ = os.RemoveAll(oldApp)
+	return true, nil
+}
+
+func detachMacDMG(mountDir string) {
+	if err := exec.Command("hdiutil", "detach", mountDir, "-quiet").Run(); err != nil {
+		_ = exec.Command("hdiutil", "detach", mountDir, "-force", "-quiet").Run()
+	}
+}
+
 func applyAppUpdateOnPlatform(downloadedPath string) (restarted bool, err error) {
 	exePath, err := os.Executable()
 	if err != nil {
@@ -44,7 +79,44 @@ func applyAppUpdateOnPlatform(downloadedPath string) (restarted bool, err error)
 		exePath = resolved
 	}
 
-	if runtime.GOOS == "darwin" && strings.HasSuffix(strings.ToLower(downloadedPath), ".zip") {
+	lowerPath := strings.ToLower(downloadedPath)
+	if runtime.GOOS == "darwin" && strings.HasSuffix(lowerPath, ".dmg") {
+		appBundle := macAppBundlePath(exePath)
+		if appBundle != "" {
+			mountDir, mkErr := os.MkdirTemp("", "gfn-auto-vpn-dmg-*")
+			if mkErr == nil {
+				defer os.RemoveAll(mountDir)
+				_, attachErr := exec.Command(
+					"hdiutil", "attach",
+					"-nobrowse", "-readonly", "-noverify", "-noautoopen",
+					"-mountpoint", mountDir,
+					downloadedPath,
+				).CombinedOutput()
+				if attachErr == nil {
+					newApp := filepath.Join(mountDir, "GFN Auto VPN.app")
+					var replaced bool
+					var repErr error
+					if _, statErr := os.Stat(newApp); statErr == nil {
+						replaced, repErr = replaceMacAppBundle(appBundle, newApp)
+					}
+					detachMacDMG(mountDir)
+					if repErr != nil {
+						return false, repErr
+					}
+					if replaced {
+						_ = os.Remove(downloadedPath)
+						_ = exec.Command("open", "-n", appBundle).Start()
+						return true, nil
+					}
+				}
+			}
+		}
+		// Fallback: mount & open downloaded DMG so the user can drag into Applications
+		_ = exec.Command("open", downloadedPath).Start()
+		return false, nil
+	}
+
+	if runtime.GOOS == "darwin" && strings.HasSuffix(lowerPath, ".zip") {
 		appBundle := macAppBundlePath(exePath)
 		if appBundle != "" {
 			extractDir, mkErr := os.MkdirTemp("", "gfn-auto-vpn-extract-*")
@@ -59,14 +131,11 @@ func applyAppUpdateOnPlatform(downloadedPath string) (restarted bool, err error)
 
 			newApp := filepath.Join(extractDir, "GFN Auto VPN.app")
 			if _, statErr := os.Stat(newApp); statErr == nil {
-				oldApp := appBundle + ".old"
-				_ = os.RemoveAll(oldApp)
-				if err := os.Rename(appBundle, oldApp); err == nil {
-					if err := os.Rename(newApp, appBundle); err != nil {
-						_ = os.Rename(oldApp, appBundle)
-						return false, fmt.Errorf("앱 번들 교체 실패: %w", err)
-					}
-					_ = os.RemoveAll(oldApp)
+				replaced, repErr := replaceMacAppBundle(appBundle, newApp)
+				if repErr != nil {
+					return false, repErr
+				}
+				if replaced {
 					_ = os.Remove(downloadedPath)
 					_ = exec.Command("open", "-n", appBundle).Start()
 					return true, nil
