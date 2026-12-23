@@ -11,7 +11,11 @@ fi
 if [[ -z "$APP_VERSION" ]]; then
   APP_VERSION="1.0.0"
 fi
+APP_TAG="v${APP_VERSION}"
 LDFLAGS_COMMON="-s -w -X main.AppVersion=${APP_VERSION}"
+DMG_PATH="dist/GFN-Auto-VPN-${APP_TAG}-macos-universal.dmg"
+WIN_EXE_PATH="dist/GFN-Auto-VPN-${APP_TAG}-windows-amd64.exe"
+LINUX_BIN_PATH="dist/gfn-auto-vpn-${APP_TAG}-steamdeck-linux-amd64"
 
 echo "=== 0. Building shadcn/ui + Hallmark Frontend (v${APP_VERSION}, Vite -> ./ui) ==="
 (cd frontend && npm run build)
@@ -80,15 +84,15 @@ EOF
 codesign --force --deep --sign - "$APP_DIR" >/dev/null 2>&1 || true
 
 echo "=== 1.5. Packaging macOS Universal DMG ==="
-bash scripts/make_dmg.sh "$APP_DIR" "dist/GFN-Auto-VPN-macos-universal.dmg" "GFN Auto VPN"
+bash scripts/make_dmg.sh "$APP_DIR" "$DMG_PATH" "GFN Auto VPN"
 
 if [[ "${1:-}" != "--macos-only" ]]; then
   echo "=== 2. Building Windows Native GUI Executable (WebView2, no console window) ==="
   go run scripts/gen_winres.go
-  CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -ldflags="-H=windowsgui ${LDFLAGS_COMMON}" -o dist/GFN-Auto-VPN-windows-amd64.exe .
+  CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -ldflags="-H=windowsgui ${LDFLAGS_COMMON}" -o "$WIN_EXE_PATH" .
 
   echo "=== 3. Building Steam Deck / Linux Executable (App-window + -cli mode) ==="
-  CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="${LDFLAGS_COMMON}" -o dist/gfn-auto-vpn-steamdeck-linux-amd64 .
+  CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="${LDFLAGS_COMMON}" -o "$LINUX_BIN_PATH" .
 fi
 
 echo ""

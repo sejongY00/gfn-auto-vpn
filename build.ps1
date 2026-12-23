@@ -47,9 +47,10 @@ $env:CGO_ENABLED = "0"
 $env:GOOS = "windows"
 $env:GOARCH = "amd64"
 $ldflags = "-H=windowsgui -s -w -X main.AppVersion=$Version"
-go build -ldflags="$ldflags" -o "dist\GFN-Auto-VPN-windows-amd64.exe" .
+$outExe = "dist\GFN-Auto-VPN-v$Version-windows-amd64.exe"
+go build -ldflags="$ldflags" -o $outExe .
 if ($LASTEXITCODE -ne 0) { throw "go build failed" }
 
 Write-Host ""
 Write-Host "=== Build Complete (v$Version) ==="
-Get-Item "dist\GFN-Auto-VPN-windows-amd64.exe" | Format-Table Name, Length, LastWriteTime -AutoSize
+Get-Item $outExe | Format-Table Name, Length, LastWriteTime -AutoSize

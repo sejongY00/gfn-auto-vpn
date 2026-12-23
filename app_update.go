@@ -42,20 +42,35 @@ func normalizeVersionTag(v string) string {
 	return v
 }
 
-func selectAppReleaseAsset(assets []githubReleaseAsset, goos, goarch string) (name, downloadURL string) {
-	// First pass: exact canonical artifact names
-	var exact string
+func selectAppReleaseAsset(assets []githubReleaseAsset, latestVer, goos, goarch string) (name, downloadURL string) {
+	// First pass: exact canonical artifact names (versioned first, then unversioned legacy)
+	var exactCandidates []string
+	verTag := ""
+	if norm := normalizeVersionTag(latestVer); norm != "" {
+		verTag = "v" + norm
+	}
 	switch goos {
 	case "windows":
-		exact = fmt.Sprintf("GFN-Auto-VPN-windows-%s.exe", goarch)
+		if verTag != "" {
+			exactCandidates = append(exactCandidates, fmt.Sprintf("GFN-Auto-VPN-%s-windows-%s.exe", verTag, goarch))
+		}
+		exactCandidates = append(exactCandidates, fmt.Sprintf("GFN-Auto-VPN-windows-%s.exe", goarch))
 	case "darwin":
-		exact = "GFN-Auto-VPN-macos-universal.dmg"
+		if verTag != "" {
+			exactCandidates = append(exactCandidates, fmt.Sprintf("GFN-Auto-VPN-%s-macos-universal.dmg", verTag))
+		}
+		exactCandidates = append(exactCandidates, "GFN-Auto-VPN-macos-universal.dmg")
 	case "linux":
-		exact = fmt.Sprintf("gfn-auto-vpn-steamdeck-linux-%s", goarch)
+		if verTag != "" {
+			exactCandidates = append(exactCandidates, fmt.Sprintf("gfn-auto-vpn-%s-steamdeck-linux-%s", verTag, goarch))
+		}
+		exactCandidates = append(exactCandidates, fmt.Sprintf("gfn-auto-vpn-steamdeck-linux-%s", goarch))
 	}
-	for _, a := range assets {
-		if strings.EqualFold(a.Name, exact) {
-			return a.Name, a.BrowserDownloadURL
+	for _, exact := range exactCandidates {
+		for _, a := range assets {
+			if strings.EqualFold(a.Name, exact) {
+				return a.Name, a.BrowserDownloadURL
+			}
 		}
 	}
 
@@ -99,7 +114,7 @@ func parseGitHubLatestRelease(body []byte, goos, goarch string) (latestVer, rele
 	if latestVer == "" {
 		return "", "", "", "", fmt.Errorf("최신 릴리즈 태그 정보를 찾을 수 없습니다")
 	}
-	assetName, downloadURL = selectAppReleaseAsset(rel.Assets, goos, goarch)
+	assetName, downloadURL = selectAppReleaseAsset(rel.Assets, latestVer, goos, goarch)
 	return latestVer, rel.HTMLURL, assetName, downloadURL, nil
 }
 

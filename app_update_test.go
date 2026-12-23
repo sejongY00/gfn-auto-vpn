@@ -13,9 +13,9 @@ func TestParseGitHubLatestReleaseAndAssetSelection(t *testing.T) {
 		"html_url": "https://github.com/sejongY00/gfn-auto-vpn/releases/tag/v1.2.0",
 		"assets": [
 			{"name": "GFN-Auto-VPN-macos-universal.zip", "browser_download_url": "https://example.com/macos.zip"},
-			{"name": "GFN-Auto-VPN-macos-universal.dmg", "browser_download_url": "https://example.com/macos.dmg"},
-			{"name": "GFN-Auto-VPN-windows-amd64.exe", "browser_download_url": "https://example.com/win.exe"},
-			{"name": "gfn-auto-vpn-steamdeck-linux-amd64", "browser_download_url": "https://example.com/linux"}
+			{"name": "GFN-Auto-VPN-v1.2.0-macos-universal.dmg", "browser_download_url": "https://example.com/macos-v1.2.0.dmg"},
+			{"name": "GFN-Auto-VPN-v1.2.0-windows-amd64.exe", "browser_download_url": "https://example.com/win-v1.2.0.exe"},
+			{"name": "gfn-auto-vpn-v1.2.0-steamdeck-linux-amd64", "browser_download_url": "https://example.com/linux-v1.2.0"}
 		]
 	}`)
 
@@ -23,31 +23,36 @@ func TestParseGitHubLatestReleaseAndAssetSelection(t *testing.T) {
 	if err != nil {
 		t.Fatalf("windows parse failed: %v", err)
 	}
-	if ver != "1.2.0" || relURL != "https://github.com/sejongY00/gfn-auto-vpn/releases/tag/v1.2.0" || name != "GFN-Auto-VPN-windows-amd64.exe" || dl != "https://example.com/win.exe" {
+	if ver != "1.2.0" || relURL != "https://github.com/sejongY00/gfn-auto-vpn/releases/tag/v1.2.0" || name != "GFN-Auto-VPN-v1.2.0-windows-amd64.exe" || dl != "https://example.com/win-v1.2.0.exe" {
 		t.Fatalf("unexpected windows release: ver=%q rel=%q name=%q dl=%q", ver, relURL, name, dl)
 	}
 
 	ver, _, name, dl, err = parseGitHubLatestRelease(payload, "darwin", "arm64")
-	if err != nil || ver != "1.2.0" || name != "GFN-Auto-VPN-macos-universal.dmg" || dl != "https://example.com/macos.dmg" {
+	if err != nil || ver != "1.2.0" || name != "GFN-Auto-VPN-v1.2.0-macos-universal.dmg" || dl != "https://example.com/macos-v1.2.0.dmg" {
 		t.Fatalf("unexpected darwin release: ver=%q name=%q dl=%q err=%v", ver, name, dl, err)
 	}
 
 	ver, _, name, dl, err = parseGitHubLatestRelease(payload, "linux", "amd64")
-	if err != nil || ver != "1.2.0" || name != "gfn-auto-vpn-steamdeck-linux-amd64" || dl != "https://example.com/linux" {
+	if err != nil || ver != "1.2.0" || name != "gfn-auto-vpn-v1.2.0-steamdeck-linux-amd64" || dl != "https://example.com/linux-v1.2.0" {
 		t.Fatalf("unexpected linux release: ver=%q name=%q dl=%q err=%v", ver, name, dl, err)
 	}
 
-	// Legacy fallback: releases that only have a .zip macOS asset should still resolve.
+	// Legacy fallback: releases with unversioned names or .zip macOS assets should still resolve.
 	legacyPayload := []byte(`{
 		"tag_name": "v1.1.1",
 		"html_url": "https://github.com/sejongY00/gfn-auto-vpn/releases/tag/v1.1.1",
 		"assets": [
-			{"name": "GFN-Auto-VPN-macos-universal.zip", "browser_download_url": "https://example.com/legacy-macos.zip"}
+			{"name": "GFN-Auto-VPN-macos-universal.zip", "browser_download_url": "https://example.com/legacy-macos.zip"},
+			{"name": "GFN-Auto-VPN-windows-amd64.exe", "browser_download_url": "https://example.com/legacy-win.exe"}
 		]
 	}`)
 	ver, _, name, dl, err = parseGitHubLatestRelease(legacyPayload, "darwin", "arm64")
 	if err != nil || ver != "1.1.1" || name != "GFN-Auto-VPN-macos-universal.zip" || dl != "https://example.com/legacy-macos.zip" {
 		t.Fatalf("unexpected legacy darwin release: ver=%q name=%q dl=%q err=%v", ver, name, dl, err)
+	}
+	ver, _, name, dl, err = parseGitHubLatestRelease(legacyPayload, "windows", "amd64")
+	if err != nil || ver != "1.1.1" || name != "GFN-Auto-VPN-windows-amd64.exe" || dl != "https://example.com/legacy-win.exe" {
+		t.Fatalf("unexpected legacy windows release: ver=%q name=%q dl=%q err=%v", ver, name, dl, err)
 	}
 }
 

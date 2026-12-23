@@ -27,8 +27,8 @@
 ## 2. OS별 실행 방법
 
 ### macOS (Apple Silicon / Intel 공용 `.dmg` · `.app`)
-* 릴리즈에서 **`GFN-Auto-VPN-macos-universal.dmg`**를 다운로드해 연 뒤 **`GFN Auto VPN.app`을 `Applications` 폴더로 드래그**해서 설치합니다.
-* 로컬 빌드 시에도 `dist/GFN Auto VPN.app`과 `dist/GFN-Auto-VPN-macos-universal.dmg`가 함께 생성됩니다. 실행하면 **네이티브 macOS 앱 창(Cocoa + WKWebView)**으로 바로 열립니다! (`sudo` 불필요, 브라우저 탭 안 열림)
+* 릴리즈에서 **`GFN-Auto-VPN-v<버전>-macos-universal.dmg`**를 다운로드해 연 뒤 **`GFN Auto VPN.app`을 `Applications` 폴더로 드래그**해서 설치합니다.
+* 로컬 빌드 시에도 `dist/GFN Auto VPN.app`과 `dist/GFN-Auto-VPN-v<버전>-macos-universal.dmg`가 함께 생성됩니다. 실행하면 **네이티브 macOS 앱 창(Cocoa + WKWebView)**으로 바로 열립니다! (`sudo` 불필요, 브라우저 탭 안 열림)
 * 터미널에서 실행할 수도 있습니다:
   ```bash
   open "/Users/ysj7705/.gemini/antigravity/scratch/gfn-auto-vpn/dist/GFN Auto VPN.app"
@@ -40,7 +40,7 @@
 * 실행 로그는 UI, 터미널, `~/.config/gfn-auto-vpn/gfn-auto-vpn.log`에 동시에 기록됩니다.
 
 ### Windows (네이티브 GUI `.exe`)
-* **`dist/GFN-Auto-VPN-windows-amd64.exe`**를 더블클릭하면 검은 콘솔 창 없이 **Windows 네이티브 창(WebView2, 다크 타이틀바 · Per-Monitor DPI · 번개 앱 아이콘)**으로 바로 열립니다. (Windows 10/11 기본 내장 WebView2 사용)
+* **`GFN-Auto-VPN-v<버전>-windows-amd64.exe`**를 더블클릭하면 검은 콘솔 창 없이 **Windows 네이티브 창(WebView2, 다크 타이틀바 · Per-Monitor DPI · 번개 앱 아이콘)**으로 바로 열립니다. (Windows 10/11 기본 내장 WebView2 사용)
 * 앱 자체는 일반 권한으로 실행되며, 미꾸라지가 꺼져 있을 때만 UAC로 미꾸라지(`mudrun.exe`)를 실행합니다.
 * Windows에서 직접 빌드하려면 PowerShell에서 `.\build.ps1`을 실행합니다.
 * 설정 파일과 실행 로그는 `%APPDATA%\gfn-auto-vpn\`에 저장되고, WebView2 캐시는 `%LOCALAPPDATA%\gfn-auto-vpn\WebView2\`에 분리 저장됩니다.
