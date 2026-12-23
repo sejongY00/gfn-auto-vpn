@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -123,5 +124,108 @@ func TestLogWatcherTailAndRotation(t *testing.T) {
 		case <-time.After(2 * time.Second):
 			t.Fatalf("timed out waiting for event[%d] (%v)", i, want)
 		}
+	}
+}
+
+func TestInGameQuitDialogDoesNotStopAutomationAndReconnectsOnLobby(t *testing.T) {
+	tmpDir := t.TempDir()
+	logPath := filepath.Join(tmpDir, "console.log")
+	if err := os.WriteFile(logPath, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := defaultConfig()
+	cfg.GFNLogPath = logPath
+	cfg.LaunchGFN = false
+	cfg.DisconnectDelaySec = 0
+	cfg.ReconnectOnSessionEnd = true
+	cfg.ReconnectDelaySec = 1
+	cfg.WatchPollIntervalMs = 30
+
+	var gfnAlive atomic.Bool
+	gfnAlive.Store(true)
+
+	engine := NewAutomationEngine(filepath.Join(tmpDir, "config.json"), cfg, true, true)
+	engine.isGFNRunningFn = func() bool { return gfnAlive.Load() }
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	loopDone := make(chan error, 1)
+	go func() {
+		loopDone <- engine.runAutomationLoop(ctx, cfg)
+	}()
+
+	waitFor := func(desc string, timeout time.Duration, cond func() bool) {
+		t.Helper()
+		deadline := time.Now().Add(timeout)
+		for time.Now().Before(deadline) {
+			if cond() {
+				return
+			}
+			time.Sleep(30 * time.Millisecond)
+		}
+		t.Fatalf("timed out waiting for %s", desc)
+	}
+
+	appendLine := func(line string) {
+		t.Helper()
+		f, err := os.OpenFile(logPath, os.O_APPEND|os.O_WRONLY, 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = f.WriteString(line + "\n")
+		_ = f.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Wait until automation enters lobby_ready with VPN connected.
+	waitFor("initial lobby VPN connected", 3*time.Second, func() bool {
+		snap := engine.Snapshot()
+		return snap.Automation.Phase == "lobby_ready" && engine.vpn.IsRunning()
+	})
+
+	// 1. Enter game streaming -> VPN disconnects.
+	appendLine("2026-12-23 09:53:32.000 INFO  gfn/StreamerManagerService  Advancing to state: Loading ")
+	appendLine("2026-12-23 09:53:46.000 INFO  gfn/StreamerManagerService  Advancing to state: Streaming ")
+	waitFor("VPN disconnected during streaming", 3*time.Second, func() bool {
+		return !engine.vpn.IsRunning()
+	})
+
+	// 2. Press Cmd+Q during streaming: GFN logs "Application is shutting down" before
+	// cancelling app shutdown and returning to lobby ("Advancing to state: Done").
+	appendLine("2026-12-23 09:53:59.490 INFO  PluginsNotificationHandlerService  Application is shutting down, sending telemetry for all plugins before exit ")
+	time.Sleep(250 * time.Millisecond)
+	select {
+	case err := <-loopDone:
+		t.Fatalf("automation loop exited prematurely while GFN was still running (err=%v)", err)
+	default:
+	}
+
+	appendLine("2026-12-23 09:54:03.039 INFO  gfn/StreamerManagerService  Advancing to state: Done ")
+
+	// 3. Automation must stay alive and reconnect VPN for lobby.
+	waitFor("VPN reconnected on lobby return", 4*time.Second, func() bool {
+		snap := engine.Snapshot()
+		return snap.Automation.Phase == "lobby_ready" && engine.vpn.IsRunning()
+	})
+
+	// 4. Actual GFN app exit -> automation finishes and disconnects VPN.
+	gfnAlive.Store(false)
+	appendLine("2026-12-23 09:55:00.000 INFO  PluginsNotificationHandlerService  Application is shutting down, sending telemetry for all plugins before exit ")
+
+	select {
+	case err := <-loopDone:
+		if err != nil {
+			t.Fatalf("runAutomationLoop returned error on real exit: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatalf("timed out waiting for automation loop to exit after GFN closed")
+	}
+
+	if engine.vpn.IsRunning() {
+		t.Fatalf("expected VPN to be disconnected after GFN exited")
 	}
 }

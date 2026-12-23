@@ -61,6 +61,7 @@ type MudfishController struct {
 	baseURL       string
 	client        *http.Client
 	tunnelReadyFn func() bool
+	stopDaemonFn  func(Config) error
 
 	mu      sync.Mutex
 	running bool
@@ -77,6 +78,7 @@ func NewMudfishController(cfg Config, dryRun bool) *MudfishController {
 		baseURL:       fmt.Sprintf("http://127.0.0.1:%d", port),
 		client:        &http.Client{Timeout: 5 * time.Second},
 		tunnelReadyFn: isMudfishTunnelReady,
+		stopDaemonFn:  stopMudfishDaemon,
 	}
 }
 
@@ -179,6 +181,64 @@ func (m *MudfishController) LaunchDaemon() error {
 	return launchMudfishDaemon(cfg)
 }
 
+// QuitDaemon gracefully disconnects the Mudfish VPN core and shuts down
+// the Mudfish launcher daemon/app via /do/mudrun/halt + OS fallback.
+func (m *MudfishController) QuitDaemon() error {
+	if m.dryRun {
+		log.Printf("[DRY-RUN][VPN] 미꾸라지 앱 종료 요청 (API: %s/do/mudrun/halt)", m.baseURL)
+		return nil
+	}
+
+	m.mu.Lock()
+	cfg := m.cfg
+	stopFn := m.stopDaemonFn
+	m.mu.Unlock()
+
+	// 1. Always disconnect VPN core first so routes/NetworkExtension tear down cleanly.
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	st, err := m.fetchStatus(ctx)
+	cancel()
+	daemonReachable := err == nil
+
+	if daemonReachable && st.CoreRunning {
+		_ = m.Disconnect()
+		// Brief pause for Mudfish NetworkExtension cleanup before halting mudrun.
+		time.Sleep(500 * time.Millisecond)
+	}
+
+	// 2. Ask mudrun itself to exit cleanly via its local HTTP API (/do/mudrun/halt).
+	// Works across macOS, Windows (even when mudrun.exe is elevated), and Linux.
+	if daemonReachable {
+		log.Printf("[VPN] 미꾸라지 앱을 함께 종료합니다... (POST /do/mudrun/halt)")
+		haltCtx, haltCancel := context.WithTimeout(context.Background(), 3*time.Second)
+		_, _ = m.postAction(haltCtx, "/do/mudrun/halt")
+		haltCancel()
+
+		deadline := time.Now().Add(2500 * time.Millisecond)
+		for time.Now().Before(deadline) {
+			chkCtx, chkCancel := context.WithTimeout(context.Background(), 400*time.Millisecond)
+			_, stErr := m.fetchStatus(chkCtx)
+			chkCancel()
+			if stErr != nil {
+				break
+			}
+			time.Sleep(150 * time.Millisecond)
+		}
+	}
+
+	// 3. OS-specific cleanup (e.g., macOS menu bar wrapper app if still present).
+	if stopFn != nil {
+		if err := stopFn(cfg); err != nil {
+			return err
+		}
+	}
+
+	if daemonReachable {
+		log.Printf("[VPN] 미꾸라지 앱 종료 완료.")
+	}
+	return nil
+}
+
 func (m *MudfishController) IsRunning() bool {
 	if m.dryRun {
 		m.mu.Lock()
@@ -279,7 +339,7 @@ func (m *MudfishController) ensureDaemonAndSignIn(ctx context.Context, timeout t
 		log.Printf("[VPN] 미꾸라지 런처 실행 중이나 로그인이 필요합니다 → %s 에서 '로그인 유지' 체크 후 로그인해주세요 (대기 중...)", m.baseURL)
 	} else {
 		log.Printf("[VPN] 미꾸라지 런처가 꺼져 있어 자동으로 실행합니다...")
-		if err := launchMudfishDaemon(m.cfg); err != nil {
+		if err := m.LaunchDaemon(); err != nil {
 			return mudrunStatusResp{}, err
 		}
 	}

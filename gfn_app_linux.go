@@ -76,3 +76,9 @@ func isGFNRunning() bool {
 	}
 	return false
 }
+
+func quitGFNApp(cfg Config) error {
+	_ = exec.Command("flatpak", "kill", "com.nvidia.geforcenow").Run()
+	_ = exec.Command("pkill", "-TERM", "-x", "GeForceNOW").Run()
+	return nil
+}

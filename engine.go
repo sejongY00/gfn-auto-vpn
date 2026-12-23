@@ -56,11 +56,13 @@ type AutomationEngine struct {
 	cfgPath string
 	dryRun  bool
 
-	mu            sync.RWMutex
-	cfg           Config
-	configExists  bool
-	vpn           *MudfishController
-	autoCancel    context.CancelFunc
+	mu             sync.RWMutex
+	cfg            Config
+	configExists   bool
+	vpn            *MudfishController
+	isGFNRunningFn func() bool
+	quitGFNFn      func(Config) error
+	autoCancel     context.CancelFunc
 	autoDone      chan struct{}
 	autoStatus    AutomationStatus
 	sessionState  string
@@ -76,11 +78,13 @@ type AutomationEngine struct {
 
 func NewAutomationEngine(cfgPath string, cfg Config, configExists bool, dryRun bool) *AutomationEngine {
 	e := &AutomationEngine{
-		cfgPath:      cfgPath,
-		dryRun:       dryRun,
-		cfg:          cfg,
-		configExists: configExists,
-		vpn:          NewMudfishController(cfg, dryRun),
+		cfgPath:        cfgPath,
+		dryRun:         dryRun,
+		cfg:            cfg,
+		configExists:   configExists,
+		vpn:            NewMudfishController(cfg, dryRun),
+		isGFNRunningFn: isGFNRunning,
+		quitGFNFn:      quitGFNApp,
 		autoStatus: AutomationStatus{
 			Running:    false,
 			Phase:      "idle",
@@ -188,6 +192,16 @@ func (e *AutomationEngine) StartBackgroundPoller(ctx context.Context) {
 	}()
 }
 
+func (e *AutomationEngine) checkGFNRunning() bool {
+	e.mu.RLock()
+	fn := e.isGFNRunningFn
+	e.mu.RUnlock()
+	if fn != nil {
+		return fn()
+	}
+	return isGFNRunning()
+}
+
 func (e *AutomationEngine) RefreshDiagnostics() {
 	e.mu.RLock()
 	cfg := e.cfg
@@ -200,7 +214,7 @@ func (e *AutomationEngine) RefreshDiagnostics() {
 
 	gfnPath, gfnInstalled := detectGFNApp(cfg)
 	_, logStatErr := os.Stat(cfg.GFNLogPath)
-	gfnRunning := isGFNRunning()
+	gfnRunning := e.checkGFNRunning()
 
 	sessionLabel := "대기 중"
 	switch sessionState {
@@ -755,9 +769,27 @@ func (e *AutomationEngine) Shutdown() {
 	e.StopAutomation()
 	e.mu.Lock()
 	pollCancel := e.pollCancel
+	e.pollCancel = nil
+	vpn := e.vpn
+	cfg := e.cfg
+	quitGFN := e.quitGFNFn
 	e.mu.Unlock()
 	if pollCancel != nil {
 		pollCancel()
+	}
+	if !e.dryRun && e.checkGFNRunning() && quitGFN != nil {
+		log.Printf("[GFN] GeForce NOW 앱을 함께 종료합니다...")
+		if err := quitGFN(cfg); err != nil {
+			log.Printf("[GFN] GeForce NOW 앱 종료 경고: %v", err)
+		} else {
+			log.Printf("[GFN] GeForce NOW 앱 종료 완료.")
+		}
+	}
+	if vpn != nil {
+		// Always disconnect VPN core and gracefully close the Mudfish launcher app on exit.
+		if err := vpn.QuitDaemon(); err != nil {
+			log.Printf("[VPN] 미꾸라지 앱 종료 경고: %v", err)
+		}
 	}
 }
 
@@ -788,7 +820,7 @@ func (e *AutomationEngine) runAutomationLoop(ctx context.Context, cfg Config) er
 	// 3. Launch GeForce NOW native app (unless LaunchGFN is false).
 	if cfg.LaunchGFN {
 		e.setAutoStatus(true, "launching_gfn", "GeForce NOW 실행 중...", "")
-		if isGFNRunning() {
+		if e.checkGFNRunning() {
 			log.Printf("[GFN] GeForce NOW가 이미 실행 중입니다.")
 		} else {
 			log.Printf("[GFN] GeForce NOW 앱 실행 중...")
@@ -810,10 +842,12 @@ func (e *AutomationEngine) runAutomationLoop(ctx context.Context, cfg Config) er
 
 	state := StateLobby
 	var (
-		disconnectTimer *time.Timer
-		disconnectCh    <-chan time.Time
-		reconnectTimer  *time.Timer
-		reconnectCh     <-chan time.Time
+		disconnectTimer    *time.Timer
+		disconnectCh       <-chan time.Time
+		reconnectTimer     *time.Timer
+		reconnectCh        <-chan time.Time
+		shutdownCheckTimer *time.Timer
+		shutdownCheckCh    <-chan time.Time
 	)
 
 	cancelDisconnectTimer := func() {
@@ -830,8 +864,16 @@ func (e *AutomationEngine) runAutomationLoop(ctx context.Context, cfg Config) er
 			reconnectCh = nil
 		}
 	}
+	cancelShutdownCheckTimer := func() {
+		if shutdownCheckTimer != nil {
+			shutdownCheckTimer.Stop()
+			shutdownCheckTimer = nil
+			shutdownCheckCh = nil
+		}
+	}
 	defer cancelDisconnectTimer()
 	defer cancelReconnectTimer()
+	defer cancelShutdownCheckTimer()
 
 	log.Printf("[대기] 게임 실행을 기다리는 중...")
 
@@ -842,7 +884,7 @@ func (e *AutomationEngine) runAutomationLoop(ctx context.Context, cfg Config) er
 			return nil
 
 		case <-procTicker.C:
-			running := isGFNRunning()
+			running := e.checkGFNRunning()
 			if running {
 				gfnSeenRunning = true
 			} else if gfnSeenRunning {
@@ -856,6 +898,8 @@ func (e *AutomationEngine) runAutomationLoop(ctx context.Context, cfg Config) er
 		case ev := <-events:
 			switch ev.Type {
 			case EventGameLoading:
+				gfnSeenRunning = true
+				cancelShutdownCheckTimer()
 				log.Printf("[GFN] 게임 로딩 시작 감지 (일본 IP 검증 진행 중)")
 				e.setSessionState("loading")
 				e.setAutoStatus(true, "game_loading", "게임 로딩 (일본 검증 중)", "")
@@ -869,6 +913,8 @@ func (e *AutomationEngine) runAutomationLoop(ctx context.Context, cfg Config) er
 				}
 
 			case EventStreamingStarted:
+				gfnSeenRunning = true
+				cancelShutdownCheckTimer()
 				if state == StateStreaming {
 					continue
 				}
@@ -890,6 +936,8 @@ func (e *AutomationEngine) runAutomationLoop(ctx context.Context, cfg Config) er
 				}
 
 			case EventSessionEnded:
+				gfnSeenRunning = true
+				cancelShutdownCheckTimer()
 				if state == StateLobby && disconnectTimer == nil {
 					continue
 				}
@@ -909,9 +957,28 @@ func (e *AutomationEngine) runAutomationLoop(ctx context.Context, cfg Config) er
 				}
 
 			case EventAppShutdown:
-				log.Printf("[GFN] GeForce NOW 종료 이벤트 감지. 미꾸라지를 끄고 자동화를 종료합니다.")
+				gfnSeenRunning = true
+				if !e.checkGFNRunning() {
+					log.Printf("[GFN] GeForce NOW 종료 이벤트 감지. 미꾸라지를 끄고 자동화를 종료합니다.")
+					return nil
+				}
+				// GeForce NOW logs "Application is shutting down" when pressing Cmd+Q / QuitGame
+				// during streaming, then cancels app shutdown to return to the lobby ("Advancing to state: Done").
+				// Verify whether the process actually exits before stopping automation.
+				log.Printf("[GFN] 종료 요청 감지 — 실제 앱 종료 여부를 확인합니다...")
+				cancelShutdownCheckTimer()
+				shutdownCheckTimer = time.NewTimer(1500 * time.Millisecond)
+				shutdownCheckCh = shutdownCheckTimer.C
+			}
+
+		case <-shutdownCheckCh:
+			shutdownCheckTimer = nil
+			shutdownCheckCh = nil
+			if !e.checkGFNRunning() {
+				log.Printf("[GFN] GeForce NOW 앱 종료가 확인되었습니다. 미꾸라지를 끄고 자동화를 종료합니다.")
 				return nil
 			}
+			log.Printf("[GFN] GeForce NOW 앱이 계속 실행 중입니다 (게임만 종료 또는 취소됨) — 감시를 유지합니다.")
 
 		case <-disconnectCh:
 			disconnectTimer = nil
@@ -926,7 +993,7 @@ func (e *AutomationEngine) runAutomationLoop(ctx context.Context, cfg Config) er
 		case <-reconnectCh:
 			reconnectTimer = nil
 			reconnectCh = nil
-			if state == StateLobby && (!gfnSeenRunning || isGFNRunning()) {
+			if state == StateLobby && (!gfnSeenRunning || e.checkGFNRunning()) {
 				log.Printf("[VPN] 로비 상태 유지 확인 → 다음 게임을 위해 일본 VPN 재연결 중...")
 				e.setAutoStatus(true, "reconnecting_vpn", "VPN 재연결 중…", "")
 				if err := vpn.Connect(ctx); err != nil {

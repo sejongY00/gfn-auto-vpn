@@ -107,6 +107,7 @@ func main() {
 	if *cliFlag {
 		ctx, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stopSignals()
+		defer engine.Shutdown()
 		if err := engine.runAutomationLoop(ctx, cfg); err != nil {
 			log.Fatalf("[오류] %v", err)
 		}
@@ -179,9 +180,7 @@ func main() {
 	}
 
 	log.Printf("[종료] 앱을 안전하게 종료합니다...")
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	_ = httpSrv.Shutdown(shutdownCtx)
+	_ = httpSrv.Close()
 }
 
 func setupLogFile(cfgPath string) *os.File {

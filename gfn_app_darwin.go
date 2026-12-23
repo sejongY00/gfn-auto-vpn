@@ -6,7 +6,10 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"time"
 )
+
+const defaultMacGFNBundleID = "com.nvidia.gfnpc.mall"
 
 func detectGFNApp(cfg Config) (string, bool) {
 	appPath := cfg.GFNAppPath
@@ -37,4 +40,11 @@ func launchGFNApp(cfg Config) error {
 
 func isGFNRunning() bool {
 	return exec.Command("pgrep", "-x", "GeForceNOW").Run() == nil
+}
+
+func quitGFNApp(cfg Config) error {
+	appPath, _ := detectGFNApp(cfg)
+	bundleID := detectMacAppBundleID(appPath, defaultMacGFNBundleID)
+	terminateMacAppByBundleID(bundleID, 3*time.Second, true)
+	return nil
 }

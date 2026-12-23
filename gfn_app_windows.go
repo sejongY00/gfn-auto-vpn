@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 	"unsafe"
 )
 
@@ -130,4 +131,41 @@ func bringProcessWindowToFront(pids []uint32) bool {
 	}
 	procSetForegroundWindow.Call(foundHWND)
 	return true
+}
+
+func quitGFNApp(cfg Config) error {
+	pids := findProcessIDsByName("GeForceNOW.exe")
+	if len(pids) == 0 {
+		return nil
+	}
+
+	pidSet := make(map[uint32]struct{}, len(pids))
+	for _, pid := range pids {
+		pidSet[pid] = struct{}{}
+	}
+
+	// Politely ask visible GeForce NOW windows to close first.
+	cb := syscall.NewCallback(func(hwnd uintptr, lparam uintptr) uintptr {
+		var pid uint32
+		procGetWindowThreadProcessId.Call(hwnd, uintptr(unsafe.Pointer(&pid)))
+		if _, ok := pidSet[pid]; ok {
+			procPostMessageW.Call(hwnd, wmClose, 0, 0)
+		}
+		return 1
+	})
+	procEnumWindows.Call(cb, 0)
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if !isGFNRunning() {
+			return nil
+		}
+		time.Sleep(150 * time.Millisecond)
+	}
+
+	// Fallback if GFN is still open (e.g., showing an in-game quit dialog).
+	cmd := exec.Command("taskkill", "/IM", "GeForceNOW.exe", "/T", "/F")
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	_ = cmd.Run()
+	return nil
 }

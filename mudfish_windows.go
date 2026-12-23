@@ -85,3 +85,9 @@ func launchMudfishDaemon(cfg Config) error {
 	}
 	return nil
 }
+
+func stopMudfishDaemon(cfg Config) error {
+	// Mudfish Windows daemon (mudrun.exe) exits cleanly via POST /do/mudrun/halt
+	// called in QuitDaemon() without requiring elevated process-termination privileges.
+	return nil
+}

@@ -32,6 +32,7 @@ declare global {
     __gfnWindowDrag?: () => Promise<void>;
     __gfnWindowMinimize?: () => Promise<void>;
     __gfnWindowClose?: () => Promise<void>;
+    __gfnRequestQuitPrompt?: () => void;
   }
 }
 
@@ -149,6 +150,16 @@ export function App() {
       window.removeEventListener("keydown", onKeyDown);
     };
   }, [menuOpen]);
+
+  React.useEffect(() => {
+    window.__gfnRequestQuitPrompt = () => {
+      setMenuOpen(false);
+      setQuitOpen(true);
+    };
+    return () => {
+      delete window.__gfnRequestQuitPrompt;
+    };
+  }, []);
 
   async function runAction(key: string, fn: () => Promise<unknown>) {
     setActionError("");
@@ -828,22 +839,28 @@ export function App() {
             <DialogTitle>GFN Auto VPN 종료</DialogTitle>
           </DialogHeader>
           <p className="mt-3 text-xs leading-relaxed text-ink-secondary">
-            {automation.running || mudfish.core_running
-              ? "실행 중인 자동화와 미꾸라지 VPN 연결을 안전하게 해제한 뒤 앱을 종료합니다."
+            {gfn.running || automation.running || mudfish.core_running || mudfish.daemon_reachable
+              ? "실행 중인 GeForce NOW와 미꾸라지 VPN 앱을 안전하게 종료한 뒤 GFN Auto VPN을 닫습니다."
               : "GFN Auto VPN을 종료하시겠습니까?"}
           </p>
           <div className="mt-5 flex items-center justify-end gap-2">
-            <Button variant="outline" size="sm" onClick={() => setQuitOpen(false)}>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={busyKey === "quit"}
+              onClick={() => setQuitOpen(false)}
+            >
               취소
             </Button>
             <Button
               variant="destructive"
               size="sm"
+              disabled={busyKey === "quit"}
               onClick={confirmQuit}
               className="bg-status-err/20 text-[#ffd2d2] hover:bg-status-err/35"
             >
               <Power className="h-3.5 w-3.5" aria-hidden="true" />
-              종료
+              {busyKey === "quit" ? "종료 중…" : "종료"}
             </Button>
           </div>
         </DialogContent>
