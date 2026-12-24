@@ -33,10 +33,12 @@ rm -f "$OUT_DMG"
 hdiutil create \
   -volname "$VOL_NAME" \
   -srcfolder "$STAGING_DIR" \
+  -fs HFS+ \
   -ov \
   -format UDZO \
   -imagekey zlib-level=9 \
   "$OUT_DMG"
 
-codesign --force --sign - "$OUT_DMG" >/dev/null 2>&1 || true
+# Do NOT ad-hoc codesign the .dmg container: macOS Gatekeeper rejects
+# ad-hoc-signed downloaded DMGs before mounting, whereas unsigned DMGs mount normally.
 ls -lh "$OUT_DMG"
