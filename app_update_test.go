@@ -15,6 +15,7 @@ func TestParseGitHubLatestReleaseAndAssetSelection(t *testing.T) {
 			{"name": "GFN-Auto-VPN-macos-universal.zip", "browser_download_url": "https://example.com/macos.zip"},
 			{"name": "GFN-Auto-VPN-v1.2.0-macos-universal.dmg", "browser_download_url": "https://example.com/macos-v1.2.0.dmg"},
 			{"name": "GFN-Auto-VPN-v1.2.0-windows-amd64.exe", "browser_download_url": "https://example.com/win-v1.2.0.exe"},
+			{"name": "GFN-Auto-VPN-v1.2.0-windows-amd64-setup.exe", "browser_download_url": "https://example.com/win-v1.2.0-setup.exe"},
 			{"name": "gfn-auto-vpn-v1.2.0-steamdeck-linux-amd64", "browser_download_url": "https://example.com/linux-v1.2.0"}
 		]
 	}`)
@@ -23,7 +24,7 @@ func TestParseGitHubLatestReleaseAndAssetSelection(t *testing.T) {
 	if err != nil {
 		t.Fatalf("windows parse failed: %v", err)
 	}
-	if ver != "1.2.0" || relURL != "https://github.com/sejongY00/gfn-auto-vpn/releases/tag/v1.2.0" || name != "GFN-Auto-VPN-v1.2.0-windows-amd64.exe" || dl != "https://example.com/win-v1.2.0.exe" {
+	if ver != "1.2.0" || relURL != "https://github.com/sejongY00/gfn-auto-vpn/releases/tag/v1.2.0" || name != "GFN-Auto-VPN-v1.2.0-windows-amd64-setup.exe" || dl != "https://example.com/win-v1.2.0-setup.exe" {
 		t.Fatalf("unexpected windows release: ver=%q rel=%q name=%q dl=%q", ver, relURL, name, dl)
 	}
 
@@ -53,6 +54,102 @@ func TestParseGitHubLatestReleaseAndAssetSelection(t *testing.T) {
 	ver, _, name, dl, err = parseGitHubLatestRelease(legacyPayload, "windows", "amd64")
 	if err != nil || ver != "1.1.1" || name != "GFN-Auto-VPN-windows-amd64.exe" || dl != "https://example.com/legacy-win.exe" {
 		t.Fatalf("unexpected legacy windows release: ver=%q name=%q dl=%q err=%v", ver, name, dl, err)
+	}
+}
+
+func TestSelectAppReleaseAssetWindows(t *testing.T) {
+	tests := []struct {
+		name      string
+		latestVer string
+		arch      string
+		assets    []githubReleaseAsset
+		wantName  string
+		wantURL   string
+	}{
+		{
+			name:      "prefers versioned setup over portable even when portable is listed first",
+			latestVer: "1.2.0",
+			arch:      "amd64",
+			assets: []githubReleaseAsset{
+				{Name: "GFN-Auto-VPN-v1.2.0-windows-amd64.exe", BrowserDownloadURL: "https://example.com/portable.exe"},
+				{Name: "GFN-Auto-VPN-v1.2.0-windows-amd64-setup.exe", BrowserDownloadURL: "https://example.com/setup.exe"},
+			},
+			wantName: "GFN-Auto-VPN-v1.2.0-windows-amd64-setup.exe",
+			wantURL:  "https://example.com/setup.exe",
+		},
+		{
+			name:      "selects versioned setup when only setup exists",
+			latestVer: "1.2.0",
+			arch:      "amd64",
+			assets: []githubReleaseAsset{
+				{Name: "GFN-Auto-VPN-v1.2.0-macos-universal.dmg", BrowserDownloadURL: "https://example.com/macos.dmg"},
+				{Name: "GFN-Auto-VPN-v1.2.0-windows-amd64-setup.exe", BrowserDownloadURL: "https://example.com/setup.exe"},
+			},
+			wantName: "GFN-Auto-VPN-v1.2.0-windows-amd64-setup.exe",
+			wantURL:  "https://example.com/setup.exe",
+		},
+		{
+			name:      "prefers unversioned setup over legacy portable",
+			latestVer: "1.2.0",
+			arch:      "amd64",
+			assets: []githubReleaseAsset{
+				{Name: "GFN-Auto-VPN-v1.2.0-windows-amd64.exe", BrowserDownloadURL: "https://example.com/portable.exe"},
+				{Name: "GFN-Auto-VPN-windows-amd64-setup.exe", BrowserDownloadURL: "https://example.com/unversioned-setup.exe"},
+			},
+			wantName: "GFN-Auto-VPN-windows-amd64-setup.exe",
+			wantURL:  "https://example.com/unversioned-setup.exe",
+		},
+		{
+			name:      "falls back to legacy versioned portable when no setup exists",
+			latestVer: "1.1.3",
+			arch:      "amd64",
+			assets: []githubReleaseAsset{
+				{Name: "GFN-Auto-VPN-windows-amd64.exe", BrowserDownloadURL: "https://example.com/unversioned-portable.exe"},
+				{Name: "GFN-Auto-VPN-v1.1.3-windows-amd64.exe", BrowserDownloadURL: "https://example.com/v1.1.3-portable.exe"},
+			},
+			wantName: "GFN-Auto-VPN-v1.1.3-windows-amd64.exe",
+			wantURL:  "https://example.com/v1.1.3-portable.exe",
+		},
+		{
+			name:      "falls back to legacy unversioned portable when no setup or versioned portable exists",
+			latestVer: "1.1.1",
+			arch:      "amd64",
+			assets: []githubReleaseAsset{
+				{Name: "GFN-Auto-VPN-windows-amd64.exe", BrowserDownloadURL: "https://example.com/unversioned-portable.exe"},
+			},
+			wantName: "GFN-Auto-VPN-windows-amd64.exe",
+			wantURL:  "https://example.com/unversioned-portable.exe",
+		},
+		{
+			name:      "flexible fallback prefers windows setup over portable exe",
+			latestVer: "1.2.0",
+			arch:      "amd64",
+			assets: []githubReleaseAsset{
+				{Name: "gfn-custom-windows-portable.exe", BrowserDownloadURL: "https://example.com/custom-portable.exe"},
+				{Name: "gfn-custom-windows-installer-setup.exe", BrowserDownloadURL: "https://example.com/custom-setup.exe"},
+			},
+			wantName: "gfn-custom-windows-installer-setup.exe",
+			wantURL:  "https://example.com/custom-setup.exe",
+		},
+		{
+			name:      "flexible fallback selects non-setup windows exe when no setup exists",
+			latestVer: "1.2.0",
+			arch:      "amd64",
+			assets: []githubReleaseAsset{
+				{Name: "gfn-custom-windows-portable.exe", BrowserDownloadURL: "https://example.com/custom-portable.exe"},
+			},
+			wantName: "gfn-custom-windows-portable.exe",
+			wantURL:  "https://example.com/custom-portable.exe",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			gotName, gotURL := selectAppReleaseAsset(tc.assets, tc.latestVer, "windows", tc.arch)
+			if gotName != tc.wantName || gotURL != tc.wantURL {
+				t.Fatalf("selectAppReleaseAsset() = (%q, %q), want (%q, %q)", gotName, gotURL, tc.wantName, tc.wantURL)
+			}
+		})
 	}
 }
 

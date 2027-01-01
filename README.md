@@ -39,14 +39,18 @@
   ```
 * 실행 로그는 UI, 터미널, `~/.config/gfn-auto-vpn/gfn-auto-vpn.log`에 동시에 기록됩니다.
 
-### Windows (네이티브 GUI `.exe`)
-* **`GFN-Auto-VPN-v<버전>-windows-amd64.exe`**를 더블클릭하면 검은 콘솔 창 없이 **Windows 네이티브 창(WebView2, 다크 타이틀바 · Per-Monitor DPI · 번개 앱 아이콘)**으로 바로 열립니다. (Windows 10/11 기본 내장 WebView2 사용)
+### Windows (네이티브 GUI 인스톨러 `setup.exe`)
+* 릴리즈에서 **`GFN-Auto-VPN-v<버전>-windows-amd64-setup.exe`**(Inno Setup 인스톨러)를 다운로드해 실행하면 간편하게 설치할 수 있습니다.
+  * **기본 사용자별 설치(`%LOCALAPPDATA%\Programs\GFN Auto VPN`)**로 진행되어 **관리자 권한(UAC) 없이** 설치할 수 있으며(원하면 모든 사용자용 설치 선택 가능), **시작 메뉴 / 바탕화면 바로가기** 및 **제어판(Windows 설정) 앱 제거**를 지원합니다.
+  * 실행하면 검은 콘솔 창 없이 **Windows 네이티브 창(WebView2, 다크 타이틀바 · Per-Monitor DPI · 번개 앱 아이콘)**으로 바로 열립니다. (Windows 10/11 기본 내장 WebView2 사용)
 * 앱 자체는 일반 권한으로 실행되며, 미꾸라지가 꺼져 있을 때만 UAC로 미꾸라지(`mudrun.exe`)를 실행합니다.
-* Windows에서 직접 빌드하려면 PowerShell에서 `.\build.ps1`을 실행합니다.
-* 설정 파일과 실행 로그는 `%APPDATA%\gfn-auto-vpn\`에 저장되고, WebView2 캐시는 `%LOCALAPPDATA%\gfn-auto-vpn\WebView2\`에 분리 저장됩니다.
+* Windows에서 직접 빌드하려면 **Inno Setup 6 (`ISCC.exe`)**을 설치한 뒤 PowerShell에서 `.\build.ps1`을 실행하면 `dist\GFN-Auto-VPN-v<버전>-windows-amd64-setup.exe`가 생성됩니다.
+  * 인스톨러 패키징 없이 실행 파일만 빌드하려면 `.\build.ps1 -SkipInstaller`, 프론트엔드 빌드를 건너뛰려면 `-SkipFrontend`, 버전을 직접 지정하려면 `-Version <버전>` 옵션을 사용할 수 있습니다.
+* 설정 파일과 실행 로그는 `%APPDATA%\gfn-auto-vpn\`에 저장되어 업그레이드 시에도 유지되며, WebView2 캐시는 `%LOCALAPPDATA%\gfn-auto-vpn\WebView2\`에 분리 저장됩니다.
 
 ### 자동 버전 확인 및 업데이트
 * **GFN Auto VPN 앱 업데이트**: 상단 헤더에서 현재 앱 버전과 GitHub 최신 릴리즈를 자동 비교하며, 새 버전이 있으면 **원클릭 다운로드 → 자동 교체 및 재시작**을 지원합니다.
+  * Windows에서는 최신 인스톨러(`GFN-Auto-VPN-v<버전>-windows-amd64-setup.exe`)를 내려받아 기존 설치 경로에 자동으로 업그레이드한 뒤 앱을 다시 실행합니다.
 * **미꾸라지 VPN 업데이트**: 미꾸라지 행에서 현재 설치 버전과 공식 릴리즈(`mudfish.net/releases/`) 최신 버전을 자동 비교하며, 새 버전이 있거나 미설치 상태일 때 **원클릭 다운로드 및 설치 프로그램 실행**을 지원합니다.
 
 ### Steam Deck (SteamOS)
@@ -92,8 +96,9 @@
 
 * [x] macOS 네이티브 앱 (`Cocoa + WKWebView`, Universal `arm64 + amd64`)
 * [x] Windows 네이티브 GUI 실행 파일 (`WebView2`)
+* [x] Windows 인스톨러 (Inno Setup `setup.exe`, 시작 메뉴/바탕화면 바로가기 · 앱 내 자동 업그레이드)
 * [x] Steam Deck / Linux 실행 파일 및 CLI 모드 (`-cli`)
-* [x] GitHub Actions CI 및 태그(`v*`) 기반 3개 OS 자동 릴리즈 빌드
+* [x] GitHub Actions CI 및 태그(`v*`) 기반 자동 릴리즈 빌드 (macOS `.dmg` · Windows `setup.exe`)
 * [ ] **Steam Deck Decky Loader 플러그인 제작:**
   * SteamOS 게이밍 모드 Quick Access Menu(QAM)에서 **GeForce NOW + 미꾸라지 VPN 자동 ON/OFF**를 데스크탑 모드 전환 없이 바로 제어
   * 실시간 미꾸라지 라우팅 진행률·연결 상태 표시 및 `config.json` 설정 UI 통합
