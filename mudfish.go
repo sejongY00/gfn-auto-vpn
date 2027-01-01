@@ -1,16 +1,30 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
+	"mime/multipart"
 	"net/http"
+	"os"
 	"strings"
 	"sync"
 	"time"
 )
+
+const (
+	defaultMudfishAPIServer = "api.mudfish.net"
+	mudfishHTTPClientTimeout = 25 * time.Second
+	mudfishPollTimeout      = 5 * time.Second
+	mudfishActionTimeout    = 20 * time.Second
+	mudfishQuitPollTimeout  = 1 * time.Second
+)
+
+var errAutologinCaptcha = errors.New("미꾸라지 자동 로그인에 계정 인증(CAPTCHA)이 필요합니다")
 
 type mudrunStatusResp struct {
 	Status           int    `json:"status"`
@@ -22,6 +36,31 @@ type mudrunStatusResp struct {
 	ClientReady      bool   `json:"client_ready"`
 	ShowConfProgress bool   `json:"show_confprogress"`
 	FullVPNEnabled   bool   `json:"fullvpn_enabled"`
+	Autologin        bool   `json:"autologin"`
+	TokenV3          string `json:"token_v3"`
+	APIServer        string `json:"api_server"`
+	ItemConfMode     string `json:"item_conf_mode"`
+}
+
+type mudfishSigninResp struct {
+	Status      int             `json:"status"`
+	Msg         string          `json:"msg"`
+	TokenV3     string          `json:"token_v3"`
+	JWT         string          `json:"jwt"`
+	ExpertMode  json.RawMessage `json:"expert_mode"`
+	Lang        string          `json:"lang"`
+	AliasEnable json.RawMessage `json:"alias_enable"`
+}
+
+type mudfishAuthReq struct {
+	Username    string          `json:"username"`
+	Password    string          `json:"password"`
+	RememberMe  bool            `json:"remember_me"`
+	TokenV3     string          `json:"token_v3"`
+	JWT         string          `json:"jwt"`
+	ExpertMode  json.RawMessage `json:"expert_mode"`
+	Lang        string          `json:"lang"`
+	AliasEnable json.RawMessage `json:"alias_enable"`
 }
 
 type MudfishLiveStatus struct {
@@ -34,7 +73,7 @@ type MudfishLiveStatus struct {
 	CoreRunning      bool   `json:"core_running"`
 	CoreReady        bool   `json:"core_ready"`
 	ClientReady      bool   `json:"client_ready"`
-	ShowConfProgress bool   `json:"show_conf_progress"`
+	ShowConfProgress bool   `json:"show_confprogress"`
 	FullVPNEnabled   bool   `json:"fullvpn_enabled"`
 	RouteCount       int    `json:"route_count"`
 	RouteTotal       int    `json:"route_total"`
@@ -56,12 +95,16 @@ type mudfishConfProgressResp struct {
 }
 
 type MudfishController struct {
-	cfg           Config
-	dryRun        bool
-	baseURL       string
-	client        *http.Client
-	tunnelReadyFn func() bool
-	stopDaemonFn  func(Config) error
+	cfg                  Config
+	dryRun               bool
+	baseURL              string
+	client               *http.Client
+	autologinClient      *http.Client
+	autologinURLOverride string
+	tunnelReadyFn        func() bool
+	launchDaemonFn       func(Config) error
+	stopDaemonFn         func(Config) error
+	isProcessRunningFn   func() bool
 
 	mu      sync.Mutex
 	running bool
@@ -73,21 +116,36 @@ func NewMudfishController(cfg Config, dryRun bool) *MudfishController {
 		port = 8282
 	}
 	return &MudfishController{
-		cfg:           cfg,
-		dryRun:        dryRun,
-		baseURL:       fmt.Sprintf("http://127.0.0.1:%d", port),
-		client:        &http.Client{Timeout: 5 * time.Second},
-		tunnelReadyFn: isMudfishTunnelReady,
-		stopDaemonFn:  stopMudfishDaemon,
+		cfg:                cfg,
+		dryRun:             dryRun,
+		baseURL:            fmt.Sprintf("http://127.0.0.1:%d", port),
+		client:             &http.Client{Timeout: mudfishHTTPClientTimeout},
+		autologinClient:    &http.Client{Timeout: 10 * time.Second},
+		tunnelReadyFn:      isMudfishTunnelReady,
+		launchDaemonFn:     launchMudfishDaemon,
+		stopDaemonFn:       stopMudfishDaemon,
+		isProcessRunningFn: isMudfishProcessRunning,
 	}
 }
 
+func (m *MudfishController) snapshot() (Config, string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.cfg, m.baseURL
+}
+
 func (m *MudfishController) LiveStatus(ctx context.Context) MudfishLiveStatus {
-	binPath := m.cfg.MudfishBinaryPath
+	cfg, _ := m.snapshot()
+	binPath := cfg.MudfishBinaryPath
 	if binPath == "" {
 		binPath = detectMudfishBinary()
 	}
-	installed := binPath != ""
+	installed := false
+	if binPath != "" {
+		if _, err := os.Stat(binPath); err == nil {
+			installed = true
+		}
+	}
 
 	ls := MudfishLiveStatus{
 		Installed:       installed,
@@ -116,7 +174,9 @@ func (m *MudfishController) LiveStatus(ctx context.Context) MudfishLiveStatus {
 		return ls
 	}
 
-	st, err := m.fetchStatus(ctx)
+	pollCtx, pollCancel := context.WithTimeout(ctx, mudfishPollTimeout)
+	st, err := m.fetchStatus(pollCtx)
+	pollCancel()
 	if err != nil {
 		ls.StateCode = "daemon_off"
 		if installed {
@@ -137,10 +197,12 @@ func (m *MudfishController) LiveStatus(ctx context.Context) MudfishLiveStatus {
 	ls.ShowConfProgress = st.ShowConfProgress
 	ls.FullVPNEnabled = st.FullVPNEnabled
 
-	if prog, pErr := m.fetchConfProgress(ctx); pErr == nil {
+	progCtx, progCancel := context.WithTimeout(ctx, mudfishPollTimeout)
+	if prog, pErr := m.fetchConfProgress(progCtx); pErr == nil {
 		ls.RouteCount = prog.Count
 		ls.RouteTotal = prog.Total
 	}
+	progCancel()
 
 	switch {
 	case !st.IsSignedIn:
@@ -175,23 +237,28 @@ func (m *MudfishController) UpdateConfig(cfg Config) {
 }
 
 func (m *MudfishController) LaunchDaemon() error {
+	cfg, _ := m.snapshot()
 	m.mu.Lock()
-	cfg := m.cfg
+	launchFn := m.launchDaemonFn
 	m.mu.Unlock()
-	return launchMudfishDaemon(cfg)
+	if launchFn == nil {
+		launchFn = launchMudfishDaemon
+	}
+	return launchFn(cfg)
 }
 
 // QuitDaemon gracefully disconnects the Mudfish VPN core and shuts down
 // the Mudfish launcher daemon/app via /do/mudrun/halt + OS fallback.
 func (m *MudfishController) QuitDaemon() error {
+	cfg, baseURL := m.snapshot()
 	if m.dryRun {
-		log.Printf("[DRY-RUN][VPN] 미꾸라지 앱 종료 요청 (API: %s/do/mudrun/halt)", m.baseURL)
+		log.Printf("[DRY-RUN][VPN] 미꾸라지 앱 종료 요청 (API: %s/do/mudrun/halt)", baseURL)
 		return nil
 	}
 
 	m.mu.Lock()
-	cfg := m.cfg
 	stopFn := m.stopDaemonFn
+	isProcRunningFn := m.isProcessRunningFn
 	m.mu.Unlock()
 
 	// 1. Always disconnect VPN core first so routes/NetworkExtension tear down cleanly.
@@ -199,24 +266,35 @@ func (m *MudfishController) QuitDaemon() error {
 	st, err := m.fetchStatus(ctx)
 	cancel()
 	daemonReachable := err == nil
+	wasActive := daemonReachable || (isProcRunningFn != nil && isProcRunningFn())
 
 	if daemonReachable && st.CoreRunning {
-		_ = m.Disconnect()
-		// Brief pause for Mudfish NetworkExtension cleanup before halting mudrun.
+		if discErr := m.Disconnect(); discErr != nil {
+			log.Printf("[VPN] 종료 전 연결 해제 경고: %v", discErr)
+		}
+		// Brief pause for Mudfish NetworkExtension/WFP cleanup before halting mudrun.
 		time.Sleep(500 * time.Millisecond)
 	}
 
 	// 2. Ask mudrun itself to exit cleanly via its local HTTP API (/do/mudrun/halt).
 	// Works across macOS, Windows (even when mudrun.exe is elevated), and Linux.
+	var haltErr error
 	if daemonReachable {
 		log.Printf("[VPN] 미꾸라지 앱을 함께 종료합니다... (POST /do/mudrun/halt)")
 		haltCtx, haltCancel := context.WithTimeout(context.Background(), 3*time.Second)
-		_, _ = m.postAction(haltCtx, "/do/mudrun/halt")
+		res, hErr := m.postAction(haltCtx, "/do/mudrun/halt")
 		haltCancel()
+		if hErr != nil {
+			haltErr = hErr
+			log.Printf("[VPN] /do/mudrun/halt 요청 실패: %v", hErr)
+		} else if res.Status != 0 && res.Status != 200 {
+			haltErr = fmt.Errorf("status=%d, msg=%s", res.Status, res.Msg)
+			log.Printf("[VPN] /do/mudrun/halt 응답 경고: %v", haltErr)
+		}
 
 		deadline := time.Now().Add(2500 * time.Millisecond)
 		for time.Now().Before(deadline) {
-			chkCtx, chkCancel := context.WithTimeout(context.Background(), 400*time.Millisecond)
+			chkCtx, chkCancel := context.WithTimeout(context.Background(), mudfishQuitPollTimeout)
 			_, stErr := m.fetchStatus(chkCtx)
 			chkCancel()
 			if stErr != nil {
@@ -226,14 +304,28 @@ func (m *MudfishController) QuitDaemon() error {
 		}
 	}
 
-	// 3. OS-specific cleanup (e.g., macOS menu bar wrapper app if still present).
+	// 3. Always run OS-specific cleanup (even if fetchStatus failed or /do/mudrun/halt timed out).
+	var osStopErr error
 	if stopFn != nil {
-		if err := stopFn(cfg); err != nil {
-			return err
+		if sErr := stopFn(cfg); sErr != nil {
+			osStopErr = sErr
+			log.Printf("[VPN] 미꾸라지 OS 종료 처리 경고: %v", sErr)
 		}
 	}
 
-	if daemonReachable {
+	// 4. Verify daemon HTTP endpoint is unreachable and no Mudfish process remains.
+	chkCtx, chkCancel := context.WithTimeout(context.Background(), mudfishQuitPollTimeout)
+	_, stillUpErr := m.fetchStatus(chkCtx)
+	chkCancel()
+	httpStillUp := stillUpErr == nil
+	procStillUp := isProcRunningFn != nil && isProcRunningFn()
+
+	if httpStillUp || procStillUp || osStopErr != nil {
+		log.Printf("[VPN] 미꾸라지 앱 종료 확인 경고 (http_up=%v, proc_up=%v, halt_err=%v, os_err=%v)", httpStillUp, procStillUp, haltErr, osStopErr)
+		return osStopErr
+	}
+
+	if wasActive {
 		log.Printf("[VPN] 미꾸라지 앱 종료 완료.")
 	}
 	return nil
@@ -257,7 +349,8 @@ func (m *MudfishController) IsRunning() bool {
 }
 
 func (m *MudfishController) fetchStatus(ctx context.Context) (mudrunStatusResp, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, m.baseURL+"/do/mudrun/status", nil)
+	_, baseURL := m.snapshot()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"/do/mudrun/status", nil)
 	if err != nil {
 		return mudrunStatusResp{}, err
 	}
@@ -273,13 +366,14 @@ func (m *MudfishController) fetchStatus(ctx context.Context) (mudrunStatusResp, 
 	}
 	var st mudrunStatusResp
 	if err := json.Unmarshal(body, &st); err != nil {
-		return mudrunStatusResp{}, fmt.Errorf("mudrun status 파싱 실패: %w (body=%s)", err, string(body))
+		return mudrunStatusResp{}, fmt.Errorf("mudrun status 파싱 실패: %w", err)
 	}
 	return st, nil
 }
 
 func (m *MudfishController) fetchConfProgress(ctx context.Context) (mudfishConfProgressResp, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, m.baseURL+"/do/getconfprogress", nil)
+	_, baseURL := m.snapshot()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"/do/getconfprogress", nil)
 	if err != nil {
 		return mudfishConfProgressResp{}, err
 	}
@@ -301,11 +395,15 @@ func (m *MudfishController) fetchConfProgress(ctx context.Context) (mudfishConfP
 }
 
 func (m *MudfishController) postAction(ctx context.Context, path string) (mudfishActionResp, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, m.baseURL+path, strings.NewReader(""))
+	_, baseURL := m.snapshot()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+path, strings.NewReader(""))
 	if err != nil {
 		return mudfishActionResp{}, err
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
+	if path == "/do/mudrun/halt" {
+		req.Header.Set("X-Mudfish-Launcher", "1")
+	}
 	resp, err := m.client.Do(req)
 	if err != nil {
 		return mudfishActionResp{}, err
@@ -327,16 +425,185 @@ func (m *MudfishController) postAction(ctx context.Context, path string) (mudfis
 	return out, nil
 }
 
+func isValidAPIServerHost(host string) bool {
+	if host == "" {
+		return false
+	}
+	return !strings.ContainsAny(host, "/\\?# \t\r\n")
+}
+
+// performAutologin mirrors Mudfish's signin.html autologin flow:
+//  1. POST https://{api_server}/signin_ng_v3 (multipart FormData)
+//  2. POST <baseURL>/do/auth (JSON, X-Mudfish-Launcher: 1)
+//
+// Secrets (token_v3, jwt) are never logged.
+func (m *MudfishController) performAutologin(ctx context.Context, st mudrunStatusResp) error {
+	_, baseURL := m.snapshot()
+
+	signinURL := m.autologinURLOverride
+	if signinURL == "" {
+		apiServer := strings.TrimSpace(st.APIServer)
+		if apiServer == "" {
+			apiServer = defaultMudfishAPIServer
+		}
+		if !isValidAPIServerHost(apiServer) {
+			return fmt.Errorf("유효하지 않은 api_server 값")
+		}
+		signinURL = "https://" + apiServer + "/signin_ng_v3"
+	}
+
+	var formBuf bytes.Buffer
+	mw := multipart.NewWriter(&formBuf)
+	for _, kv := range []struct{ k, v string }{
+		{"autologin", "ON"},
+		{"username", st.Username},
+		{"password", st.TokenV3},
+		{"item_conf_mode", st.ItemConfMode},
+		{"version", st.Version},
+	} {
+		if err := mw.WriteField(kv.k, kv.v); err != nil {
+			return fmt.Errorf("autologin 요청 구성 실패: %w", err)
+		}
+	}
+	if err := mw.Close(); err != nil {
+		return fmt.Errorf("autologin 요청 마감 실패: %w", err)
+	}
+
+	reqCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, signinURL, &formBuf)
+	if err != nil {
+		return fmt.Errorf("autologin 요청 생성 실패: %w", err)
+	}
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+
+	httpClient := m.autologinClient
+	if httpClient == nil {
+		httpClient = m.client
+	}
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("signin_ng_v3 통신 실패: %w", err)
+	}
+	defer resp.Body.Close()
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+	if err != nil {
+		return fmt.Errorf("signin_ng_v3 응답 읽기 실패: %w", err)
+	}
+	if resp.StatusCode == http.StatusUnauthorized {
+		return errAutologinCaptcha
+	}
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("signin_ng_v3 HTTP 오류 (status=%d)", resp.StatusCode)
+	}
+
+	var sr mudfishSigninResp
+	if err := json.Unmarshal(body, &sr); err != nil {
+		return fmt.Errorf("signin_ng_v3 응답 파싱 실패: %w", err)
+	}
+	if sr.Status == http.StatusUnauthorized {
+		return errAutologinCaptcha
+	}
+	if sr.Status != http.StatusOK {
+		return fmt.Errorf("signin_ng_v3 인증 실패 (status=%d, msg=%s)", sr.Status, sr.Msg)
+	}
+
+	authPayload, err := json.Marshal(mudfishAuthReq{
+		Username:    st.Username,
+		Password:    st.TokenV3,
+		RememberMe:  true,
+		TokenV3:     sr.TokenV3,
+		JWT:         sr.JWT,
+		ExpertMode:  sr.ExpertMode,
+		Lang:        sr.Lang,
+		AliasEnable: sr.AliasEnable,
+	})
+	if err != nil {
+		return fmt.Errorf("/do/auth 요청 직렬화 실패: %w", err)
+	}
+
+	authReq, err := http.NewRequestWithContext(reqCtx, http.MethodPost, baseURL+"/do/auth", bytes.NewReader(authPayload))
+	if err != nil {
+		return fmt.Errorf("/do/auth 요청 생성 실패: %w", err)
+	}
+	authReq.Header.Set("Content-Type", "application/json")
+	authReq.Header.Set("X-Mudfish-Launcher", "1")
+
+	authResp, err := m.client.Do(authReq)
+	if err != nil {
+		return fmt.Errorf("/do/auth 통신 실패: %w", err)
+	}
+	defer authResp.Body.Close()
+
+	authBody, err := io.ReadAll(io.LimitReader(authResp.Body, 64*1024))
+	if err != nil {
+		return fmt.Errorf("/do/auth 응답 읽기 실패: %w", err)
+	}
+	if authResp.StatusCode != http.StatusOK {
+		return fmt.Errorf("/do/auth HTTP 오류 (status=%d)", authResp.StatusCode)
+	}
+
+	var out mudfishActionResp
+	if err := json.Unmarshal(authBody, &out); err != nil {
+		return fmt.Errorf("/do/auth 응답 파싱 실패: %w", err)
+	}
+	if out.Status != http.StatusOK {
+		return fmt.Errorf("/do/auth 적용 실패 (status=%d, msg=%s)", out.Status, out.Msg)
+	}
+	return nil
+}
+
+func (m *MudfishController) tryAutologinOnce(ctx context.Context, st mudrunStatusResp, attempted *bool) bool {
+	if *attempted || st.IsSignedIn || !st.Autologin || st.Username == "" || st.TokenV3 == "" {
+		return false
+	}
+	*attempted = true
+	log.Printf("[VPN] 저장된 로그인 유지 토큰으로 자동 로그인 시도 중...")
+	if err := m.performAutologin(ctx, st); err != nil {
+		if errors.Is(err, errAutologinCaptcha) {
+			log.Printf("[VPN] %v — https://mudfish.net/signin_captcha 에서 인증 후 직접 로그인해 주세요.", err)
+		} else {
+			log.Printf("[VPN] 자동 로그인 실패 (수동 로그인 대기로 전환): %v", err)
+		}
+		return false
+	}
+	log.Printf("[VPN] 미꾸라지 자동 로그인 요청 완료.")
+	return true
+}
+
 func (m *MudfishController) ensureDaemonAndSignIn(ctx context.Context, timeout time.Duration) (mudrunStatusResp, error) {
+	_, baseURL := m.snapshot()
+	m.mu.Lock()
+	isProcRunningFn := m.isProcessRunningFn
+	m.mu.Unlock()
+
 	deadlineCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
+	autologinAttempted := false
+
 	// 1. Check if Mudfish local HTTP daemon is already running.
-	if st, err := m.fetchStatus(deadlineCtx); err == nil {
+	initCtx, initCancel := context.WithTimeout(deadlineCtx, mudfishPollTimeout)
+	st, err := m.fetchStatus(initCtx)
+	initCancel()
+	if err == nil {
 		if st.IsSignedIn {
 			return st, nil
 		}
-		log.Printf("[VPN] 미꾸라지 런처 실행 중이나 로그인이 필요합니다 → %s 에서 '로그인 유지' 체크 후 로그인해주세요 (대기 중...)", m.baseURL)
+		if m.tryAutologinOnce(deadlineCtx, st, &autologinAttempted) {
+			postCtx, postCancel := context.WithTimeout(deadlineCtx, mudfishPollTimeout)
+			cur, cErr := m.fetchStatus(postCtx)
+			postCancel()
+			if cErr == nil && cur.IsSignedIn {
+				return cur, nil
+			}
+		} else {
+			log.Printf("[VPN] 미꾸라지 런처 실행 중이나 로그인이 필요합니다 → %s 에서 '로그인 유지' 체크 후 로그인해주세요 (대기 중...)", baseURL)
+		}
+	} else if isProcRunningFn != nil && isProcRunningFn() {
+		log.Printf("[VPN] 미꾸라지 프로세스가 이미 실행/시작 중입니다. 응답을 대기합니다...")
 	} else {
 		log.Printf("[VPN] 미꾸라지 런처가 꺼져 있어 자동으로 실행합니다...")
 		if err := m.LaunchDaemon(); err != nil {
@@ -351,13 +618,23 @@ func (m *MudfishController) ensureDaemonAndSignIn(ctx context.Context, timeout t
 	warnedSignIn := false
 	var lastErr error
 	for {
-		st, err := m.fetchStatus(deadlineCtx)
+		pollCtx, pollCancel := context.WithTimeout(deadlineCtx, mudfishPollTimeout)
+		st, err := m.fetchStatus(pollCtx)
+		pollCancel()
 		if err == nil {
 			if st.IsSignedIn {
 				return st, nil
 			}
+			if m.tryAutologinOnce(deadlineCtx, st, &autologinAttempted) {
+				postCtx, postCancel := context.WithTimeout(deadlineCtx, mudfishPollTimeout)
+				cur, cErr := m.fetchStatus(postCtx)
+				postCancel()
+				if cErr == nil && cur.IsSignedIn {
+					return cur, nil
+				}
+			}
 			if !warnedSignIn {
-				log.Printf("[VPN] 미꾸라지 로그인 대기 중... (%s 에서 '로그인 유지'로 로그인하면 다음부터 자동 연결됩니다)", m.baseURL)
+				log.Printf("[VPN] 미꾸라지 로그인 대기 중... (%s 에서 '로그인 유지'로 로그인하면 다음부터 자동 연결됩니다)", baseURL)
 				warnedSignIn = true
 			}
 		} else {
@@ -370,9 +647,9 @@ func (m *MudfishController) ensureDaemonAndSignIn(ctx context.Context, timeout t
 				return mudrunStatusResp{}, fmt.Errorf("미꾸라지 로그인 대기 시간 초과 (%s)", timeout)
 			}
 			if lastErr != nil {
-				return mudrunStatusResp{}, fmt.Errorf("미꾸라지 런처(%s) 응답 시간 초과 (%s): %w", m.baseURL, timeout, lastErr)
+				return mudrunStatusResp{}, fmt.Errorf("미꾸라지 런처(%s) 응답 시간 초과 (%s): %w", baseURL, timeout, lastErr)
 			}
-			return mudrunStatusResp{}, fmt.Errorf("미꾸라지 런처(%s) 응답 시간 초과 (%s)", m.baseURL, timeout)
+			return mudrunStatusResp{}, fmt.Errorf("미꾸라지 런처(%s) 응답 시간 초과 (%s)", baseURL, timeout)
 		case <-ticker.C:
 		}
 	}
@@ -381,15 +658,16 @@ func (m *MudfishController) ensureDaemonAndSignIn(ctx context.Context, timeout t
 // Connect starts the Mudfish VPN core via local HTTP API (/do/mudfish/start)
 // and waits until core_running && core_ready && client_ready (and JP IP in full mode).
 func (m *MudfishController) Connect(ctx context.Context) error {
+	cfg, baseURL := m.snapshot()
 	if m.dryRun {
-		log.Printf("[DRY-RUN][VPN] 미꾸라지 ON 요청 (모드: %s, API: %s/do/mudfish/start)", m.cfg.VPNMode, m.baseURL)
+		log.Printf("[DRY-RUN][VPN] 미꾸라지 ON 요청 (모드: %s, API: %s/do/mudfish/start)", cfg.VPNMode, baseURL)
 		m.mu.Lock()
 		m.running = true
 		m.mu.Unlock()
 		return nil
 	}
 
-	timeout := time.Duration(m.cfg.ConnectTimeoutSec) * time.Second
+	timeout := time.Duration(cfg.ConnectTimeoutSec) * time.Second
 	st, err := m.ensureDaemonAndSignIn(ctx, timeout)
 	if err != nil {
 		return err
@@ -397,7 +675,10 @@ func (m *MudfishController) Connect(ctx context.Context) error {
 
 	alreadyReady := st.CoreRunning && st.CoreReady && st.ClientReady && !st.ShowConfProgress && m.tunnelReadyFn()
 	if alreadyReady {
-		if prog, pErr := m.fetchConfProgress(ctx); pErr == nil && (prog.Total == 0 || prog.Count >= prog.Total) {
+		progCtx, progCancel := context.WithTimeout(ctx, mudfishPollTimeout)
+		prog, pErr := m.fetchConfProgress(progCtx)
+		progCancel()
+		if pErr == nil && (prog.Total == 0 || prog.Count >= prog.Total) {
 			log.Printf("[VPN] 미꾸라지 VPN 코어가 이미 100%% 연결되어 있습니다.")
 		} else {
 			alreadyReady = false
@@ -407,7 +688,9 @@ func (m *MudfishController) Connect(ctx context.Context) error {
 	if !alreadyReady {
 		if !st.CoreRunning {
 			log.Printf("[VPN] 미꾸라지 VPN 연결 시작 중... (POST /do/mudfish/start)")
-			res, err := m.postAction(ctx, "/do/mudfish/start")
+			startCtx, startCancel := context.WithTimeout(ctx, mudfishActionTimeout)
+			res, err := m.postAction(startCtx, "/do/mudfish/start")
+			startCancel()
 			if err != nil {
 				return fmt.Errorf("미꾸라지 시작 요청 실패: %w", err)
 			}
@@ -432,12 +715,16 @@ func (m *MudfishController) Connect(ctx context.Context) error {
 
 	waitReady:
 		for {
-			cur, err := m.fetchStatus(deadlineCtx)
+			pollCtx, pollCancel := context.WithTimeout(deadlineCtx, mudfishPollTimeout)
+			cur, err := m.fetchStatus(pollCtx)
+			pollCancel()
 			if err == nil && cur.CoreRunning && cur.CoreReady && cur.ClientReady {
 				if coreReadySince.IsZero() {
 					coreReadySince = time.Now()
 				}
-				prog, pErr := m.fetchConfProgress(deadlineCtx)
+				progCtx, progCancel := context.WithTimeout(deadlineCtx, mudfishPollTimeout)
+				prog, pErr := m.fetchConfProgress(progCtx)
+				progCancel()
 				if pErr == nil {
 					if prog.Total > 0 {
 						sawNonZeroTotal = true
@@ -472,7 +759,7 @@ func (m *MudfishController) Connect(ctx context.Context) error {
 			}
 		}
 
-		// Brief settle buffer so macOS utun/routes are fully active before GFN opens.
+		// Brief settle buffer so OS utun/routes/WFP are fully active before GFN opens.
 		select {
 		case <-time.After(1 * time.Second):
 		case <-ctx.Done():
@@ -480,11 +767,11 @@ func (m *MudfishController) Connect(ctx context.Context) error {
 		}
 	}
 
-	if m.cfg.VPNMode == "full" {
-		log.Printf("[VPN] Full VPN 모드: 공인 IP 국가(%s) 확인 중...", m.cfg.TargetCountry)
-		info, err := waitForCountry(ctx, m.cfg.TargetCountry, timeout)
+	if cfg.VPNMode == "full" {
+		log.Printf("[VPN] Full VPN 모드: 공인 IP 국가(%s) 확인 중...", cfg.TargetCountry)
+		info, err := waitForCountry(ctx, cfg.TargetCountry, timeout)
 		if err != nil {
-			return fmt.Errorf("일본 IP 전환 확인 실패: %w (미꾸라지 웹 UI에서 Full VPN 모드가 %s 노드로 저장되어 있는지 확인하세요)", err, m.cfg.TargetCountry)
+			return fmt.Errorf("일본 IP 전환 확인 실패: %w (미꾸라지 웹 UI에서 Full VPN 모드가 %s 노드로 저장되어 있는지 확인하세요)", err, cfg.TargetCountry)
 		}
 		log.Printf("[VPN] 연결 완료! 현재 국가=%s, IP=%s", info.Country, info.IP)
 	} else {
@@ -500,6 +787,7 @@ func (m *MudfishController) Connect(ctx context.Context) error {
 // Disconnect gracefully stops the Mudfish VPN core via local HTTP API (/do/mudfish/stop)
 // without killing the Mudfish launcher app or requiring sudo/root.
 func (m *MudfishController) Disconnect() error {
+	_, baseURL := m.snapshot()
 	m.mu.Lock()
 	wasRunning := m.running
 	m.running = false
@@ -507,15 +795,17 @@ func (m *MudfishController) Disconnect() error {
 
 	if m.dryRun {
 		if wasRunning {
-			log.Printf("[DRY-RUN][VPN] 미꾸라지 OFF 요청 (API: %s/do/mudfish/stop)", m.baseURL)
+			log.Printf("[DRY-RUN][VPN] 미꾸라지 OFF 요청 (API: %s/do/mudfish/stop)", baseURL)
 		}
 		return nil
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), mudfishActionTimeout)
 	defer cancel()
 
-	st, err := m.fetchStatus(ctx)
+	stCtx, stCancel := context.WithTimeout(ctx, mudfishPollTimeout)
+	st, err := m.fetchStatus(stCtx)
+	stCancel()
 	if err != nil {
 		// Daemon is not running; nothing to disconnect.
 		return nil
@@ -537,7 +827,9 @@ func (m *MudfishController) Disconnect() error {
 	// Wait briefly until core_running becomes false.
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
-		cur, err := m.fetchStatus(ctx)
+		chkCtx, chkCancel := context.WithTimeout(ctx, mudfishPollTimeout)
+		cur, err := m.fetchStatus(chkCtx)
+		chkCancel()
 		if err != nil || !cur.CoreRunning {
 			break
 		}

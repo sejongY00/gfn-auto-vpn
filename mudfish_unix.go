@@ -13,6 +13,10 @@ import (
 	"strings"
 )
 
+func isMudfishProcessRunning() bool {
+	return false
+}
+
 func isMudfishTunnelReady() bool {
 	if runtime.GOOS != "darwin" {
 		return true
