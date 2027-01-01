@@ -5,9 +5,11 @@ package main
 import (
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -31,8 +33,115 @@ func cleanupOldSelfUpdateBinary() {
 	}()
 }
 
-// applyAppUpdateOnPlatform replaces the running Windows .exe by renaming it to .old,
-// moving the downloaded .exe into place, and spawning the updated executable.
+// isWindowsInstallerAsset reports whether path points to a Windows Inno Setup installer executable.
+func isWindowsInstallerAsset(path string) bool {
+	base := strings.ToLower(filepath.Base(strings.TrimSpace(path)))
+	return strings.HasSuffix(base, "-setup.exe") || strings.HasSuffix(base, "setup.exe")
+}
+
+// isInnoInstalledDir reports whether dir contains an Inno Setup uninstaller (unins000.exe / unins*.exe).
+func isInnoInstalledDir(dir string) bool {
+	dir = strings.TrimSpace(dir)
+	if dir == "" {
+		return false
+	}
+	if fi, err := os.Stat(filepath.Join(dir, "unins000.exe")); err == nil && !fi.IsDir() {
+		return true
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return false
+	}
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		name := strings.ToLower(entry.Name())
+		if strings.HasPrefix(name, "unins") && strings.HasSuffix(name, ".exe") {
+			return true
+		}
+	}
+	return false
+}
+
+// buildWindowsInstallerArgs builds the Inno Setup CLI flags for silent in-place upgrades
+// or interactive installs.
+func buildWindowsInstallerArgs(installDir string, silent bool) []string {
+	if !silent {
+		return nil
+	}
+	args := []string{
+		"/VERYSILENT",
+		"/SUPPRESSMSGBOXES",
+		"/NORESTART",
+		"/CLOSEAPPLICATIONS",
+	}
+	if cleanDir := strings.TrimSpace(installDir); cleanDir != "" {
+		args = append(args, "/DIR="+filepath.Clean(cleanDir))
+	}
+	return args
+}
+
+func isDirWritable(dir string) bool {
+	f, err := os.CreateTemp(dir, ".gfn-auto-vpn-writecheck-*")
+	if err != nil {
+		return false
+	}
+	name := f.Name()
+	_ = f.Close()
+	_ = os.Remove(name)
+	return true
+}
+
+func launchWindowsInstaller(installerPath, installDir string) (restarted bool, err error) {
+	if absPath, absErr := filepath.Abs(installerPath); absErr == nil {
+		installerPath = absPath
+	}
+	workDir := filepath.Dir(installerPath)
+
+	if isInnoInstalledDir(installDir) {
+		args := buildWindowsInstallerArgs(installDir, true)
+		paramStr := quoteWindowsArgs(args)
+
+		if !isDirWritable(installDir) {
+			// Installed in a protected directory (e.g., Program Files): request elevation via UAC.
+			if err := shellExecute("runas", installerPath, paramStr, workDir, swShowNormal); err != nil {
+				return false, fmt.Errorf("관리자 권한으로 업데이트 설치 프로그램 실행 실패: %w", err)
+			}
+			log.Printf("[업데이트] 관리자 권한으로 자동 업그레이드를 시작합니다 (%s → %s)", filepath.Base(installerPath), installDir)
+			return true, nil
+		}
+
+		cmd := exec.Command(installerPath, args...)
+		cmd.Dir = workDir
+		if err := cmd.Start(); err != nil {
+			// Fall back to ShellExecuteW ("open" then "runas") if CreateProcess requires elevation.
+			if openErr := shellExecute("open", installerPath, paramStr, workDir, swShowNormal); openErr != nil {
+				if runasErr := shellExecute("runas", installerPath, paramStr, workDir, swShowNormal); runasErr != nil {
+					return false, fmt.Errorf("업데이트 설치 프로그램 실행 실패 (%w / %v)", err, runasErr)
+				}
+			}
+		}
+		log.Printf("[업데이트] 자동 업그레이드를 시작합니다 (%s → %s)", filepath.Base(installerPath), installDir)
+		return true, nil
+	}
+
+	// Running as a legacy portable executable: launch the installer interactively so the user
+	// can complete installation cleanly without overwriting the portable file in place.
+	if err := shellExecute("open", installerPath, "", workDir, swShowNormal); err != nil {
+		if err2 := shellExecute("runas", installerPath, "", workDir, swShowNormal); err2 != nil {
+			return false, fmt.Errorf("설치 프로그램 실행 실패 (%s): %w", installerPath, err2)
+		}
+	}
+	log.Printf("[업데이트] 설치 마법사를 실행했습니다 (%s). 안내에 따라 설치를 완료해 주세요.", filepath.Base(installerPath))
+	return false, nil
+}
+
+// applyAppUpdateOnPlatform applies a downloaded Windows update.
+// For Inno Setup installers (*-setup.exe), it launches the installer (silently when updating
+// an installed copy, or interactively when migrating from a legacy portable executable).
+// For legacy portable .exe releases, it renames the running .exe to .old, swaps in the new
+// binary, and spawns the updated executable.
 // Returns restarted=true when the caller should exit the current process.
 func applyAppUpdateOnPlatform(downloadedPath string) (restarted bool, err error) {
 	exePath, err := os.Executable()
@@ -44,6 +153,12 @@ func applyAppUpdateOnPlatform(downloadedPath string) (restarted bool, err error)
 	}
 
 	dir := filepath.Dir(exePath)
+
+	// Never overwrite the running executable with an Inno Setup installer binary.
+	if isWindowsInstallerAsset(downloadedPath) {
+		return launchWindowsInstaller(downloadedPath, dir)
+	}
+
 	stagedPath := filepath.Join(dir, ".gfn-auto-vpn-update.tmp.exe")
 	if err := copyFileToPath(downloadedPath, stagedPath); err != nil {
 		// Directory might be read-only (e.g., Program Files); fall back to running downloaded exe directly.
