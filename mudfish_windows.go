@@ -431,6 +431,8 @@ func overlappedPipeWrite(h syscall.Handle, data []byte, timeout time.Duration) e
 	}
 	if waitRes != waitObject0 {
 		procCancelIo.Call(uintptr(h))
+		var drained uint32
+		procGetOverlappedResult.Call(uintptr(h), uintptr(unsafe.Pointer(&ov)), uintptr(unsafe.Pointer(&drained)), 1)
 		return errors.New("쓰기 시간 초과")
 	}
 	ok, _, gErr := procGetOverlappedResult.Call(uintptr(h), uintptr(unsafe.Pointer(&ov)), uintptr(unsafe.Pointer(&written)), 0)
@@ -466,6 +468,8 @@ func overlappedPipeRead(h syscall.Handle, maxBytes int, timeout time.Duration) (
 	}
 	if waitRes != waitObject0 {
 		procCancelIo.Call(uintptr(h))
+		var drained uint32
+		procGetOverlappedResult.Call(uintptr(h), uintptr(unsafe.Pointer(&ov)), uintptr(unsafe.Pointer(&drained)), 1)
 		return nil, errors.New("읽기 시간 초과")
 	}
 	ok, _, gErr := procGetOverlappedResult.Call(uintptr(h), uintptr(unsafe.Pointer(&ov)), uintptr(unsafe.Pointer(&read)), 0)

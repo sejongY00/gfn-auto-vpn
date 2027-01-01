@@ -73,7 +73,7 @@ type MudfishLiveStatus struct {
 	CoreRunning      bool   `json:"core_running"`
 	CoreReady        bool   `json:"core_ready"`
 	ClientReady      bool   `json:"client_ready"`
-	ShowConfProgress bool   `json:"show_confprogress"`
+	ShowConfProgress bool   `json:"show_conf_progress"`
 	FullVPNEnabled   bool   `json:"fullvpn_enabled"`
 	RouteCount       int    `json:"route_count"`
 	RouteTotal       int    `json:"route_total"`
