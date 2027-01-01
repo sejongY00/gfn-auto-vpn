@@ -312,7 +312,8 @@ func runNativeWindow(ctx context.Context, title, url string, width, height int) 
 		return nil
 	}
 	hwnd := uintptr(w.Window())
-	// TODO: wire setAppWindowHWND(hwnd) after fix-mudfish merges.
+	setAppWindowHWND(hwnd)
+	defer setAppWindowHWND(0)
 	applyFramelessWindowStyle(hwnd, width, height)
 
 	st := &winWindowState{hwnd: hwnd}
