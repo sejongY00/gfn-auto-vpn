@@ -10,8 +10,11 @@ permissions:
   contents: write
 
 jobs:
-  build-and-release:
+  build-macos:
     runs-on: macos-15-intel
+    outputs:
+      app_version: ${{ steps.version.outputs.app_version }}
+      app_tag: ${{ steps.version.outputs.app_tag }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -35,40 +38,166 @@ jobs:
         run: npm ci
 
       - name: Resolve Release Version
+        id: version
         run: |
           if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
             APP_VERSION="${GITHUB_REF_NAME#v}"
           else
             APP_VERSION="$(git describe --tags --abbrev=0 2>/dev/null | sed 's/^[vV]//' || echo 1.0.0)"
+            APP_VERSION="${APP_VERSION:-1.0.0}"
           fi
+          APP_TAG="v${APP_VERSION}"
           echo "APP_VERSION=${APP_VERSION}" >> "$GITHUB_ENV"
-          echo "APP_TAG=v${APP_VERSION}" >> "$GITHUB_ENV"
+          echo "APP_TAG=${APP_TAG}" >> "$GITHUB_ENV"
+          echo "app_version=${APP_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "app_tag=${APP_TAG}" >> "$GITHUB_OUTPUT"
+          echo "Resolved version: ${APP_VERSION} (tag: ${APP_TAG})"
 
-      - name: Build macOS Universal App (.dmg) & Windows Native GUI (.exe)
+      - name: Build & Test macOS Universal App (.dmg)
         run: |
           chmod +x build.sh scripts/make_dmg.sh
-          ./build.sh
+          ./build.sh --macos-only
           go vet ./...
           go test -v ./...
           test -f "dist/GFN-Auto-VPN-${APP_TAG}-macos-universal.dmg"
-          test -f "dist/GFN-Auto-VPN-${APP_TAG}-windows-amd64.exe"
 
-      - name: Upload Build Artifacts
+      - name: Upload macOS Release Asset
         uses: actions/upload-artifact@v4
         with:
-          name: gfn-auto-vpn-release-assets
-          path: |
-            dist/GFN-Auto-VPN-${{ env.APP_TAG }}-macos-universal.dmg
-            dist/GFN-Auto-VPN-${{ env.APP_TAG }}-windows-amd64.exe
+          name: macos-release-asset
+          path: dist/GFN-Auto-VPN-${{ env.APP_TAG }}-macos-universal.dmg
+          if-no-files-found: error
+
+  build-windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    outputs:
+      app_version: ${{ steps.version.outputs.app_version }}
+      app_tag: ${{ steps.version.outputs.app_tag }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+
+      - name: Resolve Release Version
+        id: version
+        run: |
+          if ($env:GITHUB_REF -like "refs/tags/v*") {
+            $appVersion = $env:GITHUB_REF_NAME -replace '^[vV]', ''
+          } else {
+            $prevEAP = $ErrorActionPreference
+            $ErrorActionPreference = "Continue"
+            $gitTag = (& git describe --tags --abbrev=0 2>$null)
+            $exitCode = $LASTEXITCODE
+            $ErrorActionPreference = $prevEAP
+            if ($exitCode -eq 0 -and $gitTag) {
+              $appVersion = $gitTag.Trim() -replace '^[vV]', ''
+            } else {
+              $appVersion = "1.0.0"
+            }
+          }
+          $appTag = "v$appVersion"
+          Add-Content -Path $env:GITHUB_ENV -Value "APP_VERSION=$appVersion"
+          Add-Content -Path $env:GITHUB_ENV -Value "APP_TAG=$appTag"
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "app_version=$appVersion"
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "app_tag=$appTag"
+          Write-Host "Resolved version: $appVersion (tag: $appTag)"
+
+      - name: Ensure Inno Setup (ISCC.exe)
+        run: |
+          function Find-Iscc {
+            $cmd = Get-Command ISCC.exe -ErrorAction SilentlyContinue
+            if ($cmd) { return $cmd.Source }
+            $candidates = @(
+              "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
+              "C:\Program Files\Inno Setup 6\ISCC.exe",
+              (Join-Path $env:LOCALAPPDATA "Programs\Inno Setup 6\ISCC.exe")
+            )
+            return $candidates | Where-Object { Test-Path -Path $_ -PathType Leaf } | Select-Object -First 1
+          }
+
+          $iscc = Find-Iscc
+          if (-not $iscc) {
+            Write-Host "ISCC.exe not found; installing Inno Setup via Chocolatey..."
+            choco install innosetup -y
+            if ($LASTEXITCODE -ne 0) {
+              throw "Failed to install Inno Setup via Chocolatey (exit code: $LASTEXITCODE)"
+            }
+            $iscc = Find-Iscc
+          }
+          if (-not $iscc) {
+            throw "ISCC.exe was not found even after installing Inno Setup"
+          }
+          Write-Host "Using Inno Setup compiler: $iscc"
+          Add-Content -Path $env:GITHUB_PATH -Value (Split-Path -Parent $iscc)
+
+      - name: Build & Test Windows Installer (.exe)
+        run: |
+          .\build.ps1 -Version $env:APP_VERSION
+          $installerPath = "dist\GFN-Auto-VPN-$($env:APP_TAG)-windows-amd64-setup.exe"
+          if (-not (Test-Path -Path $installerPath -PathType Leaf)) {
+            throw "Expected Windows installer not found: $installerPath"
+          }
+          Get-Item $installerPath | Format-Table Name, Length, LastWriteTime -AutoSize
+
+      - name: Upload Windows Release Asset
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-release-asset
+          path: dist/GFN-Auto-VPN-${{ env.APP_TAG }}-windows-amd64-setup.exe
+          if-no-files-found: error
+
+  release:
+    runs-on: ubuntu-latest
+    needs: [build-macos, build-windows]
+    if: startsWith(github.ref, 'refs/tags/v')
+    steps:
+      - name: Download macOS Release Asset
+        uses: actions/download-artifact@v4
+        with:
+          name: macos-release-asset
+          path: release-assets
+
+      - name: Download Windows Release Asset
+        uses: actions/download-artifact@v4
+        with:
+          name: windows-release-asset
+          path: release-assets
 
       - name: Create GitHub Release (macOS + Windows)
-        if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          APP_TAG: ${{ needs.build-macos.outputs.app_tag }}
+          WINDOWS_APP_TAG: ${{ needs.build-windows.outputs.app_tag }}
         run: |
           TAG="${GITHUB_REF_NAME}"
+          if [[ "${APP_TAG}" != "${TAG}" || "${WINDOWS_APP_TAG}" != "${TAG}" ]]; then
+            echo "Tag mismatch: GITHUB_REF_NAME=${TAG}, macOS=${APP_TAG}, Windows=${WINDOWS_APP_TAG}" >&2
+            exit 1
+          fi
+          MACOS_ASSET="release-assets/GFN-Auto-VPN-${APP_TAG}-macos-universal.dmg"
+          WINDOWS_ASSET="release-assets/GFN-Auto-VPN-${APP_TAG}-windows-amd64-setup.exe"
+          ls -la release-assets
+          test -f "$MACOS_ASSET"
+          test -f "$WINDOWS_ASSET"
           gh release create "$TAG" \
-            "dist/GFN-Auto-VPN-${APP_TAG}-macos-universal.dmg" \
-            "dist/GFN-Auto-VPN-${APP_TAG}-windows-amd64.exe" \
+            "$MACOS_ASSET" \
+            "$WINDOWS_ASSET" \
+            --repo "$GITHUB_REPOSITORY" \
             --title "GFN Auto VPN $TAG (macOS · Windows)" \
             --generate-notes
