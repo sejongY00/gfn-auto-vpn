@@ -113,10 +113,28 @@ func TestBuildWindowsInstallerArgs(t *testing.T) {
 		}
 	})
 
+	t.Run("silent all-users upgrade includes /ALLUSERS flag", func(t *testing.T) {
+		got := buildWindowsInstallerArgsWithScope(`C:\Program Files\GFN Auto VPN`, true, true)
+		want := []string{
+			"/VERYSILENT",
+			"/SUPPRESSMSGBOXES",
+			"/NORESTART",
+			"/CLOSEAPPLICATIONS",
+			"/ALLUSERS",
+			`/DIR=C:\Program Files\GFN Auto VPN`,
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("buildWindowsInstallerArgsWithScope(..., true, true) = %#v, want %#v", got, want)
+		}
+	})
+
 	t.Run("interactive install returns no silent flags", func(t *testing.T) {
 		got := buildWindowsInstallerArgs(`C:\Users\tester\Downloads`, false)
 		if len(got) != 0 {
 			t.Fatalf("buildWindowsInstallerArgs(..., false) = %#v, want empty", got)
+		}
+		if gotAll := buildWindowsInstallerArgsWithScope(`C:\Program Files\GFN Auto VPN`, false, true); len(gotAll) != 0 {
+			t.Fatalf("buildWindowsInstallerArgsWithScope(..., false, true) = %#v, want empty", gotAll)
 		}
 	})
 }

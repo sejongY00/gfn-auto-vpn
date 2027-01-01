@@ -65,8 +65,16 @@ func isInnoInstalledDir(dir string) bool {
 }
 
 // buildWindowsInstallerArgs builds the Inno Setup CLI flags for silent in-place upgrades
-// or interactive installs.
+// or interactive installs (defaulting to current-user scope).
 func buildWindowsInstallerArgs(installDir string, silent bool) []string {
+	return buildWindowsInstallerArgsWithScope(installDir, silent, false)
+}
+
+// buildWindowsInstallerArgsWithScope builds the Inno Setup CLI flags for silent in-place
+// upgrades or interactive installs. When allUsers is true, /ALLUSERS is included so Inno Setup
+// upgrades an existing administrative (HKLM / Program Files) installation instead of defaulting
+// to per-user mode under /VERYSILENT.
+func buildWindowsInstallerArgsWithScope(installDir string, silent, allUsers bool) []string {
 	if !silent {
 		return nil
 	}
@@ -75,6 +83,9 @@ func buildWindowsInstallerArgs(installDir string, silent bool) []string {
 		"/SUPPRESSMSGBOXES",
 		"/NORESTART",
 		"/CLOSEAPPLICATIONS",
+	}
+	if allUsers {
+		args = append(args, "/ALLUSERS")
 	}
 	if cleanDir := strings.TrimSpace(installDir); cleanDir != "" {
 		args = append(args, "/DIR="+filepath.Clean(cleanDir))
@@ -100,18 +111,19 @@ func launchWindowsInstaller(installerPath, installDir string) (restarted bool, e
 	workDir := filepath.Dir(installerPath)
 
 	if isInnoInstalledDir(installDir) {
-		args := buildWindowsInstallerArgs(installDir, true)
-		paramStr := quoteWindowsArgs(args)
-
 		if !isDirWritable(installDir) {
-			// Installed in a protected directory (e.g., Program Files): request elevation via UAC.
-			if err := shellExecute("runas", installerPath, paramStr, workDir, swShowNormal); err != nil {
+			// Installed in a protected directory (e.g., Program Files): request elevation via UAC
+			// and pass /ALLUSERS so Inno Setup upgrades the administrative installation cleanly.
+			elevatedArgs := buildWindowsInstallerArgsWithScope(installDir, true, true)
+			if err := shellExecute("runas", installerPath, quoteWindowsArgs(elevatedArgs), workDir, swShowNormal); err != nil {
 				return false, fmt.Errorf("관리자 권한으로 업데이트 설치 프로그램 실행 실패: %w", err)
 			}
 			log.Printf("[업데이트] 관리자 권한으로 자동 업그레이드를 시작합니다 (%s → %s)", filepath.Base(installerPath), installDir)
 			return true, nil
 		}
 
+		args := buildWindowsInstallerArgs(installDir, true)
+		paramStr := quoteWindowsArgs(args)
 		cmd := exec.Command(installerPath, args...)
 		cmd.Dir = workDir
 		if err := cmd.Start(); err != nil {
