@@ -170,10 +170,15 @@ func (s *UIServer) handleVPNStart(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
 	}
+	parentCtx := s.engine.AppContext()
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 65*time.Second)
+		ctx, cancel := context.WithTimeout(parentCtx, 65*time.Second)
 		defer cancel()
 		if err := s.engine.ManualVPNConnect(ctx); err != nil {
+			if parentCtx.Err() != nil {
+				log.Printf("[VPN] 앱 종료로 수동 VPN 연결이 취소되었습니다.")
+				return
+			}
 			log.Printf("[오류] 수동 VPN 연결 실패: %v", err)
 		}
 	}()

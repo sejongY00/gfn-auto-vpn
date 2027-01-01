@@ -32,6 +32,8 @@ declare global {
     __gfnWindowDrag?: () => Promise<void>;
     __gfnWindowMinimize?: () => Promise<void>;
     __gfnWindowClose?: () => Promise<void>;
+    __gfnWindowConfirmClose?: () => Promise<void>;
+    __gfnQuitPromptAck?: () => Promise<void>;
     __gfnRequestQuitPrompt?: () => void;
   }
 }
@@ -202,6 +204,10 @@ export function App() {
 
   function confirmQuit() {
     setQuitOpen(false);
+    if (typeof window.__gfnWindowConfirmClose === "function") {
+      void window.__gfnWindowConfirmClose();
+      return;
+    }
     if (typeof window.__gfnWindowClose === "function") {
       void window.__gfnWindowClose();
       return;
@@ -239,7 +245,7 @@ export function App() {
   const mudfishVersion = mudfish.version || mudfishUpdate?.installed_version || "";
   const appVerRaw = snap.app_version || appUpdate?.installed_version || "dev";
   const appVerLabel = appVerRaw === "dev" ? "dev" : `v${appVerRaw}`;
-  const isWindowsNative = typeof window.__gfnWindowClose === "function";
+  const isWindowsNative = typeof window.__gfnWindowMinimize === "function";
   const isMac = snap.os === "darwin";
 
   const mudfishOutdated = Boolean(mudfishUpdate?.update_available && mudfishUpdate?.latest_version);

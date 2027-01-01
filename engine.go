@@ -57,6 +57,8 @@ type AutomationEngine struct {
 	dryRun  bool
 
 	mu             sync.RWMutex
+	appCtx         context.Context
+	appCancel      context.CancelFunc
 	cfg            Config
 	configExists   bool
 	vpn            *MudfishController
@@ -77,9 +79,12 @@ type AutomationEngine struct {
 }
 
 func NewAutomationEngine(cfgPath string, cfg Config, configExists bool, dryRun bool) *AutomationEngine {
+	appCtx, appCancel := context.WithCancel(context.Background())
 	e := &AutomationEngine{
 		cfgPath:        cfgPath,
 		dryRun:         dryRun,
+		appCtx:         appCtx,
+		appCancel:      appCancel,
 		cfg:            cfg,
 		configExists:   configExists,
 		vpn:            NewMudfishController(cfg, dryRun),
@@ -328,11 +333,33 @@ func (e *AutomationEngine) UpdateConfig(newCfg Config) error {
 	return nil
 }
 
+func (e *AutomationEngine) AppContext() context.Context {
+	e.mu.RLock()
+	ctx := e.appCtx
+	e.mu.RUnlock()
+	if ctx == nil {
+		return context.Background()
+	}
+	return ctx
+}
+
 func (e *AutomationEngine) ManualVPNConnect(ctx context.Context) error {
 	e.mu.RLock()
 	vpn := e.vpn
 	e.mu.RUnlock()
 	err := vpn.Connect(ctx)
+	e.mu.Lock()
+	if !e.autoStatus.Running {
+		if err != nil && ctx.Err() != context.Canceled {
+			e.autoStatus.Phase = "vpn_error"
+			e.autoStatus.LastError = err.Error()
+		} else if err == nil && e.autoStatus.Phase == "vpn_error" {
+			e.autoStatus.Phase = "idle"
+			e.autoStatus.PhaseLabel = "대기 중"
+			e.autoStatus.LastError = ""
+		}
+	}
+	e.mu.Unlock()
 	e.RefreshDiagnostics()
 	return err
 }
@@ -747,6 +774,9 @@ func (e *AutomationEngine) StartAutomation() error {
 	return nil
 }
 
+// stopAutomationTimeout covers Disconnect() worst-case teardown (~13s) plus RefreshDiagnostics() (2s).
+const stopAutomationTimeout = 15 * time.Second
+
 func (e *AutomationEngine) StopAutomation() {
 	e.mu.Lock()
 	cancel := e.autoCancel
@@ -759,24 +789,33 @@ func (e *AutomationEngine) StopAutomation() {
 		if done != nil {
 			select {
 			case <-done:
-			case <-time.After(6 * time.Second):
+			case <-time.After(stopAutomationTimeout):
+				log.Printf("[자동화] 종료 대기 시간 초과 (%s) — 정리 작업을 계속 진행합니다.", stopAutomationTimeout)
 			}
 		}
 	}
 }
 
 func (e *AutomationEngine) Shutdown() {
-	e.StopAutomation()
 	e.mu.Lock()
+	appCancel := e.appCancel
+	e.appCancel = nil
 	pollCancel := e.pollCancel
 	e.pollCancel = nil
 	vpn := e.vpn
 	cfg := e.cfg
 	quitGFN := e.quitGFNFn
 	e.mu.Unlock()
+
+	if appCancel != nil {
+		appCancel()
+	}
 	if pollCancel != nil {
 		pollCancel()
 	}
+
+	e.StopAutomation()
+
 	if !e.dryRun && e.checkGFNRunning() && quitGFN != nil {
 		log.Printf("[GFN] GeForce NOW 앱을 함께 종료합니다...")
 		if err := quitGFN(cfg); err != nil {
